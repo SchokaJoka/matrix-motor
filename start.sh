@@ -28,10 +28,22 @@ if systemctl is-active --quiet plaza-info.service; then
   exit 1
 fi
 
-# Python aus einer virtuellen Umgebung nehmen, falls vorhanden (siehe README)
+# Welches Python? Reihenfolge:
+#   1. die gerade aktive virtuelle Umgebung (z.B. "(rgbmatrix)" im Prompt)
+#   2. ~/matrix-venv (siehe README)
+#   3. das System-Python
 PYTHON=python3
-if [ -x "$HOME/matrix-venv/bin/python" ]; then
+if [ -n "$VIRTUAL_ENV" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then
+  PYTHON="$VIRTUAL_ENV/bin/python"
+elif [ -x "$HOME/matrix-venv/bin/python" ]; then
   PYTHON="$HOME/matrix-venv/bin/python"
 fi
+
+if ! sudo "$PYTHON" -c "import rgbmatrix" 2>/dev/null; then
+  echo "Python-Modul 'rgbmatrix' fehlt fuer: $PYTHON"
+  echo "Siehe README.md, Abschnitt 'Einrichten'."
+  exit 1
+fi
+echo "Verwende Python: $PYTHON"
 
 exec sudo MOTOR_PASSWORD="$MOTOR_PASSWORD" "$PYTHON" "$@"
