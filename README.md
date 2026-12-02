@@ -44,11 +44,14 @@ Außerdem prüft `start.sh`, ob `plaza-info.service` noch läuft. Der Dienst bel
 
 ## Einrichten auf dem Pi (einmalig)
 
-**1. Ordner auf den Pi kopieren**, z. B. nach `~/Documents/matrix-motor`. Vom Mac aus:
+**1. Repository auf den Pi holen:**
 
 ```bash
-scp -r matrix-motor mediadock@PiMen5.local:~/Documents/
+cd ~/Documents
+git clone https://github.com/SchokaJoka/matrix-motor.git
 ```
+
+Später Änderungen holen mit `cd ~/Documents/matrix-motor && git pull`.
 
 **2. Startskript ausführbar machen** (auf dem Pi):
 
