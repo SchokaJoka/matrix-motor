@@ -10,6 +10,11 @@ Spielregeln:
   - 3 Leben. Je mehr Punkte, desto schneller faellt alles.
   - Game Over: der Motor dreht zurueck zum Start.
 
+Toene: Ein Schrittmotor "singt" in seiner Schrittfrequenz (Schritte pro Sekunde
+= 1 / (2 x speed_us)). Mit passendem speed_us spielt er also Noten, moeglich sind
+etwa 25 bis 500 Hz. Stern = kurzes Piepen, Leben weg = tiefes "Bonk",
+Game Over = trauriges Abwaerts-Lied, neuer Rekord = Fanfare.
+
 Starten:   ./start.sh spiel.py          (Port 8080)
            ./start.sh spiel.py 80       (anderer Port)
 Danach im Browser: http://PiMen5.local:8080
@@ -30,6 +35,7 @@ import socket
 import sys
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from esp32_motor import MotorAuthError, MotorError, MotorLimitError
@@ -46,9 +52,10 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 # --- Spiel-Einstellungen
 BREITE, HOEHE = 128, 64
 FPS = 30
-BALKEN_BREITE = 14
-BALKEN_Y = 60                 # oberste Zeile des Balkens (2 Pixel hoch)
-BALKEN_TEMPO = 75             # Pixel pro Sekunde
+BALKEN_BREITE = 20
+BALKEN_HOEHE = 3
+BALKEN_Y = 60                 # oberste Zeile des Balkens
+BALKEN_TEMPO = 90             # Pixel pro Sekunde
 LEBEN_START = 3
 BOMBEN_ANTEIL = 0.25          # so viele der fallenden Dinge sind Bomben
 EINGABE_GUELTIG = 0.5         # Sekunden: so lange gilt ein Tastendruck ohne Wiederholung
@@ -56,6 +63,31 @@ EINGABE_GUELTIG = 0.5         # Sekunden: so lange gilt ein Tastendruck ohne Wie
 # --- Motor-Einstellungen
 SCHRITTE_PRO_PUNKT = 4        # 4 Schritte = 7.2 Grad pro Stern
 MOTOR_SPEED_US = 1500         # schnell, damit kurze Drehungen kurz bleiben
+
+# --- Toene: Liste von (Frequenz in Hz, Dauer in Sekunden), Frequenz 0 = Pause.
+#     Moeglich sind etwa 25 bis 500 Hz (speed_us 20000 bis 1000).
+TON_STERN = [(330, 0.05), (440, 0.08)]
+TON_LEBEN_WEG = [(140, 0.10), (100, 0.20)]
+TON_VERLOREN = [(247, 0.25), (233, 0.25), (220, 0.25), (196, 0.60)]
+TON_REKORD = [(262, 0.12), (330, 0.12), (392, 0.12), (0, 0.06),
+              (330, 0.10), (392, 0.10), (494, 0.40)]
+
+# --- Formen (5x5 Pixel, Mitte = Position des Objekts)
+FORM_STERN = ["..X..",
+              ".XXX.",
+              "XXXXX",
+              ".XXX.",
+              "..X.."]
+FORM_BOMBE = [".XXX.",
+              "XXXXX",
+              "XXXXX",
+              "XXXXX",
+              ".XXX."]
+FORM_HERZ = [".X.X.",
+             "XXXXX",
+             "XXXXX",
+             ".XXX.",
+             "..X.."]
 
 GELB = Color(255, 200, 0)
 ROT = Color(255, 30, 30)
@@ -69,9 +101,9 @@ GRUEN = Color(0, 220, 80)
 
 class MotorZaehler:
     """
-    Nimmt Drehwuensche entgegen (in Schritten, positiv = rechts) und arbeitet
-    sie in einem eigenen Thread ab. Das Spiel ruft nur dazu() oder zurueck() auf
-    und muss nie auf den Motor warten.
+    Nimmt Drehwuensche (in Schritten, positiv = rechts) und Toene entgegen und
+    arbeitet sie in einem eigenen Thread ab. Das Spiel ruft nur dazu(),
+    zurueck() oder spielen() auf und muss nie auf den Motor warten.
     """
 
     def __init__(self):
@@ -79,8 +111,40 @@ class MotorZaehler:
         self.lock = threading.Lock()
         self.ziel = 0             # wohin der Motor soll (Schritte ab Start)
         self.position = 0         # wo der Motor ist (Schritte ab Start)
+        self.melodien = deque()   # Toene, die noch gespielt werden sollen
         self.verbunden = False
         self.fehler = ""
+
+    def spielen(self, melodie, vorrang: bool = False) -> None:
+        """
+        Ton abspielen lassen. vorrang=True verwirft alle wartenden Toene
+        (fuer Game Over). Sonst werden hoechstens 2 Toene gesammelt, damit
+        sich bei vielen Sternen nichts endlos staut.
+        """
+        with self.lock:
+            if vorrang:
+                self.melodien.clear()
+            elif len(self.melodien) >= 2:
+                return
+            self.melodien.append(melodie)
+
+    def _melodie_spielen(self, melodie) -> None:
+        """
+        Jede Note ist eine kurze Fahrt mit passender Geschwindigkeit. Die Richtung
+        wechselt von Note zu Note, damit der Motor nicht wegwandert. Was am Ende
+        uebrig bleibt, gleicht die Schleife danach automatisch aus (ziel/position).
+        """
+        richtung = 1
+        for frequenz, dauer in melodie:
+            if frequenz <= 0:
+                time.sleep(dauer)
+                continue
+            speed_us = max(1000, min(20000, round(1_000_000 / (2 * frequenz))))
+            schritte = max(1, round(dauer * 1_000_000 / (2 * speed_us)))
+            self.motor.move("right" if richtung > 0 else "left", schritte, speed_us, wait=True)
+            with self.lock:
+                self.position += richtung * schritte
+            richtung = -richtung
 
     def dazu(self, schritte: int) -> None:
         with self.lock:
@@ -108,16 +172,20 @@ class MotorZaehler:
                     continue
 
             with self.lock:
+                melodie = self.melodien.popleft() if self.melodien else None
                 schritte = self.ziel - self.position
-            if schritte == 0:
+            if melodie is None and schritte == 0:
                 stop_event.wait(0.03)
                 continue
 
-            richtung = "right" if schritte > 0 else "left"
             try:
-                self.motor.move(richtung, abs(schritte), MOTOR_SPEED_US, wait=True)
-                with self.lock:
-                    self.position += schritte
+                if melodie:
+                    self._melodie_spielen(melodie)
+                else:
+                    richtung = "right" if schritte > 0 else "left"
+                    self.motor.move(richtung, abs(schritte), MOTOR_SPEED_US, wait=True)
+                    with self.lock:
+                        self.position += schritte
             except MotorLimitError as e:
                 # Am Endschalter: Position gilt ab hier als neuer Start
                 log.warning("Endschalter %s, Zaehler wird zurueckgesetzt", e.side)
@@ -207,7 +275,7 @@ class Spiel:
             # Neue Sterne/Bomben
             self.bis_naechstes -= dt
             if self.bis_naechstes <= 0:
-                self.dinge.append([random.randint(2, BREITE - 3), -2.0,
+                self.dinge.append([random.randint(3, BREITE - 4), -3.0,
                                    random.random() < BOMBEN_ANTEIL])
                 self.bis_naechstes = max(0.35, 1.3 - self.punkte * 0.03)
 
@@ -217,15 +285,17 @@ class Spiel:
             for ding in self.dinge:
                 ding[1] += tempo * dt
                 x, y, bombe = ding
-                gefangen = (BALKEN_Y - 1 <= y <= BALKEN_Y + 1 and
-                            self.balken_x - 1 <= x <= self.balken_x + BALKEN_BREITE)
+                # Objekt ist 5x5: Unterkante y+2 beruehrt den Balken
+                gefangen = (BALKEN_Y - 3 <= y <= BALKEN_Y and
+                            self.balken_x - 2 <= x <= self.balken_x + BALKEN_BREITE + 1)
                 if gefangen:
                     if bombe:
                         self._leben_weg()
                     else:
                         self.punkte += 1
                         self.zaehler.dazu(SCHRITTE_PRO_PUNKT)
-                elif y > HOEHE + 1:
+                        self.zaehler.spielen(TON_STERN)
+                elif y > HOEHE + 3:
                     if not bombe:
                         self._leben_weg()      # Stern verpasst
                 else:
@@ -234,7 +304,9 @@ class Spiel:
 
             if self.leben <= 0:
                 self.zustand = "vorbei"
+                neuer_rekord = self.punkte > self.rekord
                 self.rekord = max(self.rekord, self.punkte)
+                self.zaehler.spielen(TON_REKORD if neuer_rekord else TON_VERLOREN, vorrang=True)
                 self.dinge = []
                 self.zaehler.zurueck()
                 log.info("Game Over mit %d Punkten", self.punkte)
@@ -242,6 +314,7 @@ class Spiel:
     def _leben_weg(self) -> None:
         self.leben -= 1
         self.blitz = 0.3
+        self.zaehler.spielen(TON_LEBEN_WEG)
 
     # --- Zeichnen
 
@@ -261,39 +334,44 @@ class Spiel:
                 graphics.DrawLine(canvas, BREITE - 1, 0, BREITE - 1, HOEHE - 1, ROT)
 
             if self.zustand == "warten":
-                self._mitte(canvas, font, 7, 24, GELB, "Sternfaenger")
-                self._mitte(canvas, klein, 4, 42, WEISS, "Webseite oeffnen")
-                self._mitte(canvas, klein, 4, 52, WEISS, "und Start druecken")
+                self._mitte(canvas, font, 9, 20, GELB, "Sternfaenger")
+                self._mitte(canvas, klein, 6, 42, WEISS, "Webseite oeffnen")
+                self._mitte(canvas, klein, 6, 54, WEISS, "und Start druecken")
                 return
 
             if self.zustand == "vorbei":
-                self._mitte(canvas, font, 7, 22, ROT, "Game Over")
-                self._mitte(canvas, font, 7, 38, WEISS, f"Punkte {self.punkte}")
-                self._mitte(canvas, klein, 4, 52, GRAU, f"Rekord {self.rekord}")
+                self._mitte(canvas, font, 9, 18, ROT, "Game Over")
+                self._mitte(canvas, font, 9, 38, WEISS, f"Punkte {self.punkte}")
+                self._mitte(canvas, klein, 6, 56, GRAU, f"Rekord {self.rekord}")
                 return
 
             # Punkte und Leben
-            graphics.DrawText(canvas, klein, 2, 7, WEISS, str(self.punkte))
+            graphics.DrawText(canvas, klein, 2, 9, WEISS, str(self.punkte))
             for i in range(self.leben):
-                hx = BREITE - 5 - i * 6
-                for dx, dy in ((0, 0), (2, 0), (0, 1), (1, 1), (2, 1), (1, 2)):  # kleines Herz
-                    canvas.SetPixel(hx + dx, 2 + dy, 255, 30, 30)
+                self._form(canvas, FORM_HERZ, BREITE - 5 - i * 7, 3, (255, 30, 30))
 
-            # Sterne (Plus-Form) und Bomben (Quadrat)
+            # Sterne und Bomben (5x5, mit weisser Zuendschnur auf der Bombe)
             for x, y, bombe in self.dinge:
                 xi, yi = int(x), int(y)
                 if bombe:
-                    for dx in (-1, 0, 1):
-                        for dy in (-1, 0, 1):
-                            self._pixel(canvas, xi + dx, yi + dy, 255, 30, 30)
+                    self._form(canvas, FORM_BOMBE, xi, yi, (255, 30, 30))
+                    self._pixel(canvas, xi + 1, yi - 3, 255, 255, 255)
                 else:
-                    for dx, dy in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)):
-                        self._pixel(canvas, xi + dx, yi + dy, 255, 200, 0)
+                    self._form(canvas, FORM_STERN, xi, yi, (255, 200, 0))
 
             # Balken
             bx = int(self.balken_x)
-            graphics.DrawLine(canvas, bx, BALKEN_Y, bx + BALKEN_BREITE - 1, BALKEN_Y, CYAN)
-            graphics.DrawLine(canvas, bx, BALKEN_Y + 1, bx + BALKEN_BREITE - 1, BALKEN_Y + 1, CYAN)
+            for zeile in range(BALKEN_HOEHE):
+                graphics.DrawLine(canvas, bx, BALKEN_Y + zeile,
+                                  bx + BALKEN_BREITE - 1, BALKEN_Y + zeile, CYAN)
+
+    @classmethod
+    def _form(cls, canvas, form, mx, my, rgb):
+        """Zeichnet eine 5x5-Form (Liste von Zeilen, X = Pixel) mit Mitte bei mx, my."""
+        for dy, zeile in enumerate(form):
+            for dx, zeichen in enumerate(zeile):
+                if zeichen == "X":
+                    cls._pixel(canvas, mx + dx - 2, my + dy - 2, *rgb)
 
     @staticmethod
     def _pixel(canvas, x, y, r, g, b):
@@ -303,8 +381,8 @@ class Spiel:
 
 def spiel_schleife(spiel: Spiel, matrix, stop_event: threading.Event) -> None:
     canvas = matrix.CreateFrameCanvas()
-    font = load_font("7x13B.bdf")
-    klein = load_font("4x6.bdf")
+    font = load_font("9x18B.bdf")
+    klein = load_font("6x10.bdf")
     letzte = time.monotonic()
     while not stop_event.is_set():
         jetzt = time.monotonic()
