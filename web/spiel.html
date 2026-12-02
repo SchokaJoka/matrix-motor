@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Sternfänger</title>
+<style>
+  :root { --bg: #0e1116; --panel: #1a1f27; --line: #2c333d; --text: #e8ecf1; --muted: #8b96a5;
+          --gelb: #ffc800; --rot: #ff4040; --cyan: #00c8ff; }
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text); touch-action: manipulation;
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; padding: 14px; gap: 12px;
+  }
+  header { display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { font-size: 22px; margin: 0; color: var(--gelb); }
+  #motor { font-size: 13px; color: var(--muted); }
+  #motor.aus { color: var(--rot); }
+
+  .anzeige {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px;
+    display: grid; grid-template-columns: repeat(3, 1fr); text-align: center;
+  }
+  .anzeige b { display: block; font-size: 32px; font-variant-numeric: tabular-nums; }
+  .anzeige span { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  #leben { color: var(--rot); }
+  #info { text-align: center; color: var(--muted); min-height: 1.4em; }
+
+  #start {
+    font: inherit; font-size: 20px; font-weight: 700; padding: 16px; border-radius: 14px;
+    border: none; background: var(--gelb); color: #111; cursor: pointer;
+  }
+  #start:disabled { opacity: .35; }
+
+  .steuerung { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 180px; }
+  .taste {
+    border: 2px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--cyan);
+    font-size: 64px; display: flex; align-items: center; justify-content: center; cursor: pointer;
+    touch-action: none;
+  }
+  .taste.an { background: var(--cyan); color: var(--bg); border-color: var(--cyan); }
+  .hilfe { text-align: center; font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <header>
+    <h1>★ Sternfänger</h1>
+    <div id="motor">Motor …</div>
+  </header>
+
+  <div class="anzeige">
+    <div><b id="punkte">0</b><span>Punkte</span></div>
+    <div><b id="leben">♥♥♥</b><span>Leben</span></div>
+    <div><b id="rekord">0</b><span>Rekord</span></div>
+  </div>
+
+  <div id="info">Gelbe Sterne fangen, rote Bomben meiden.</div>
+  <button id="start">Start</button>
+
+  <div class="steuerung">
+    <div class="taste" id="links">◀</div>
+    <div class="taste" id="rechts">▶</div>
+  </div>
+  <div class="hilfe">Tasten gedrückt halten · am Computer: Pfeiltasten und Leertaste</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const gedrueckt = { links: false, rechts: false };
+
+// --- Tasten an den Pi schicken: sofort bei jeder Aenderung und
+//     alle 150 ms, solange etwas gedrueckt ist. Der Pi laesst eine Taste nach
+//     0.5 s ohne Wiederholung automatisch los (falls ein Loslassen verloren geht).
+function eingabeSenden() {
+  fetch("/api/eingabe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(gedrueckt),
+  }).catch(() => {});
+}
+setInterval(() => { if (gedrueckt.links || gedrueckt.rechts) eingabeSenden(); }, 150);
+
+function setzen(seite, an) {
+  if (gedrueckt[seite] === an) return;
+  gedrueckt[seite] = an;
+  $(seite).classList.toggle("an", an);
+  eingabeSenden();
+}
+
+for (const seite of ["links", "rechts"]) {
+  const el = $(seite);
+  el.addEventListener("pointerdown", (e) => { e.preventDefault(); el.setPointerCapture(e.pointerId); setzen(seite, true); });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    el.addEventListener(ev, () => setzen(seite, false));
+  }
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
+const TASTEN = { ArrowLeft: "links", a: "links", ArrowRight: "rechts", d: "rechts" };
+document.addEventListener("keydown", (e) => {
+  if (TASTEN[e.key]) { e.preventDefault(); setzen(TASTEN[e.key], true); }
+  if (e.key === " ") { e.preventDefault(); starten(); }
+});
+document.addEventListener("keyup", (e) => { if (TASTEN[e.key]) setzen(TASTEN[e.key], false); });
+window.addEventListener("blur", () => { setzen("links", false); setzen("rechts", false); });
+
+// --- Start
+function starten() {
+  fetch("/api/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+    .catch(() => {});
+}
+$("start").addEventListener("click", starten);
+
+// --- Spielstand alle 0.3 s abfragen
+async function standHolen() {
+  try {
+    const s = await (await fetch("/api/spiel")).json();
+    $("punkte").textContent = s.punkte;
+    $("rekord").textContent = s.rekord;
+    $("leben").textContent = "♥".repeat(Math.max(s.leben, 0)) || "–";
+    $("start").disabled = s.zustand === "laeuft";
+    $("start").textContent = s.zustand === "vorbei" ? "Nochmal" : "Start";
+    $("info").textContent =
+      s.zustand === "laeuft" ? "Los! Fang die Sterne." :
+      s.zustand === "vorbei" ? `Game Over – ${s.punkte} Punkte. Der Motor dreht zurück.` :
+      "Gelbe Sterne fangen, rote Bomben meiden.";
+    $("motor").textContent = s.motor_verbunden ? "Motor verbunden" : "Motor nicht verbunden";
+    $("motor").classList.toggle("aus", !s.motor_verbunden);
+    $("motor").title = s.motor_fehler || "";
+  } catch (e) {
+    $("info").textContent = "Pi nicht erreichbar";
+  }
+}
+standHolen();
+setInterval(standHolen, 300);
+</script>
+</body>
+</html>
