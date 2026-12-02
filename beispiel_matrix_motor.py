@@ -8,6 +8,9 @@ Der Motor faehrt ein kleines Programm ab. Die LED-Matrix (128 x 64) zeigt dabei:
 Der Fortschritt kommt echt vom ESP32 (STATUS -> 'BUSY <restliche Schritte>'),
 zwischen zwei Abfragen wird die Bewegung fuer eine fluessige Anzeige geschaetzt.
 
+Endschalter: Ist der Schalter in Fahrtrichtung gedrueckt oder stoppt der ESP32
+die Fahrt dort, zeigt die Matrix "Endschalter links/rechts" und das Programm endet.
+
 Starten:   ./start.sh beispiel_matrix_motor.py
 Abbrechen: Strg+C (Motor wird gestoppt, Matrix geloescht)
 """
@@ -17,7 +20,7 @@ import math
 import sys
 import time
 
-from esp32_motor import MotorAuthError, MotorError, MotorTimeoutError
+from esp32_motor import MotorAuthError, MotorError, MotorLimitError, MotorTimeoutError
 from matrix_motor import Color, create_matrix, create_motor, graphics, load_font
 
 logging.basicConfig(level=logging.INFO,
@@ -39,6 +42,7 @@ FPS = 30
 WEISS = Color(255, 255, 255)
 GRAU = Color(60, 60, 60)
 ROT = Color(255, 0, 0)
+ORANGE = Color(255, 120, 0)
 
 
 # ---------------------------------------------------------------- Anzeige
@@ -137,6 +141,13 @@ def fahre_mit_anzeige(motor, anzeige, winkel, drehzahl, farbe, name, wellen_wink
             status = motor.status()
             zeit_abfrage = time.monotonic()
             naechste_abfrage = zeit_abfrage + STATUS_INTERVALL
+            if status["limit"]:
+                # Unterwegs am Endschalter gestoppt: Zeiger auf den letzten
+                # bekannten Stand setzen, dann Fehler weitergeben
+                gestoppt_bei = wellen_winkel + richtung * echt_fertig * grad_pro_schritt
+                anzeige.fahrt(name, farbe, winkel, drehzahl, echt_fertig / steps, gestoppt_bei)
+                raise MotorLimitError(status["limit"],
+                                      f"Fahrt am Endschalter {status['limit']} gestoppt")
             if not status["busy"]:
                 break
             echt_fertig = steps - status["remaining"]
@@ -195,6 +206,14 @@ def main():
     except KeyboardInterrupt:
         print("\nAbgebrochen mit Strg+C.")
         return 0
+    except MotorLimitError as e:
+        # Entweder wurde die Fahrt gar nicht gestartet (Schalter schon gedrueckt)
+        # oder sie hat unterwegs am Schalter angehalten. Programm beenden.
+        seite = {"left": "links", "right": "rechts"}.get(e.side, e.side)
+        print(f"Endschalter {seite}: {e}")
+        anzeige.meldung("Endschalter", seite, ORANGE)
+        time.sleep(5)
+        return 1
     except MotorError as e:
         print(f"Motor-Fehler: {e}")
         anzeige.meldung("Fehler", str(e)[:10], ROT)
