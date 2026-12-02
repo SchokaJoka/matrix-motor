@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matrix + Motor</title>
+<style>
+  :root {
+    --bg: #111418; --panel: #1b2027; --line: #2c333d; --text: #e8ecf1; --muted: #8b96a5;
+    --accent: #3fa9f5; --ok: #2fbf71; --warn: #ff8a1f; --bad: #ff4d4d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 520px; margin: 0 auto; display: grid; gap: 14px; }
+  h1 { font-size: 20px; margin: 4px 0 0; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+
+  .status-zeile { display: flex; align-items: center; gap: 10px; }
+  .punkt { width: 12px; height: 12px; border-radius: 50%; background: var(--bad); flex: none; }
+  .punkt.ok { background: var(--ok); }
+  #status-text { font-weight: 600; }
+  #fehler { color: var(--muted); font-size: 13px; margin-top: 6px; min-height: 1em; }
+  .balken { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin-top: 10px; }
+  .balken div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .schalter { display: flex; gap: 8px; margin-top: 10px; }
+  .schalter span {
+    font-size: 13px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted);
+  }
+  .schalter span.an { background: var(--warn); border-color: var(--warn); color: #111; font-weight: 600; }
+
+  .knoepfe { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  button {
+    font: inherit; padding: 12px 8px; border-radius: 10px; border: 1px solid var(--line);
+    background: #252c35; color: var(--text); cursor: pointer;
+  }
+  button:active { transform: scale(.97); }
+  button:disabled { opacity: .4; cursor: default; }
+  #stop {
+    width: 100%; padding: 18px; font-size: 22px; font-weight: 700; letter-spacing: .05em;
+    background: var(--bad); border-color: var(--bad); color: #fff;
+  }
+  label { display: block; font-size: 14px; color: var(--muted); margin: 12px 0 4px; }
+  .reihe { display: flex; gap: 8px; }
+  .reihe > * { flex: 1; }
+  input[type=number], input[type=text] {
+    font: inherit; width: 100%; padding: 10px; border-radius: 10px;
+    border: 1px solid var(--line); background: #0d1014; color: var(--text);
+  }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  input[type=color] { width: 56px; height: 44px; flex: none; border: none; background: none; padding: 0; }
+  .primaer { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  #meldung { min-height: 1.4em; font-size: 14px; }
+  #meldung.fehler { color: var(--bad); }
+  #meldung.ok { color: var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Matrix + Motor</h1>
+
+  <section>
+    <h2>Status</h2>
+    <div class="status-zeile">
+      <div class="punkt" id="punkt"></div>
+      <div id="status-text">Lade ...</div>
+    </div>
+    <div class="balken"><div id="balken"></div></div>
+    <div class="schalter">
+      <span id="sw-left">Endschalter links</span>
+      <span id="sw-right">Endschalter rechts</span>
+    </div>
+    <div id="fehler"></div>
+  </section>
+
+  <button id="stop">STOP</button>
+
+  <section>
+    <h2>Motor</h2>
+    <div class="knoepfe">
+      <button data-grad="-90">&larr; 90°</button>
+      <button data-grad="-15">&larr; 15°</button>
+      <button data-grad="-360">&larr; 1 Runde</button>
+      <button data-grad="90">90° &rarr;</button>
+      <button data-grad="15">15° &rarr;</button>
+      <button data-grad="360">1 Runde &rarr;</button>
+    </div>
+
+    <label for="rpm">Drehzahl: <span id="rpm-wert">60</span> U/min</label>
+    <input type="range" id="rpm" min="8" max="150" value="60">
+
+    <label for="grad">Eigener Winkel (positiv = rechts, negativ = links)</label>
+    <div class="reihe">
+      <input type="number" id="grad" value="45" step="1.8">
+      <button class="primaer" id="fahren">Fahren</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Matrix-Text</h2>
+    <div class="reihe">
+      <input type="text" id="text" maxlength="100" placeholder="Text für die Matrix">
+      <input type="color" id="farbe" value="#ffc800">
+    </div>
+    <div style="margin-top:8px"><button class="primaer" id="senden" style="width:100%">Anzeigen</button></div>
+  </section>
+
+  <div id="meldung"></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const SEITE = { left: "links", right: "rechts" };
+
+function melden(text, art) {
+  const m = $("meldung");
+  m.textContent = text;
+  m.className = art || "";
+}
+
+async function senden(pfad, daten) {
+  try {
+    const antwort = await fetch(pfad, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(daten || {}),
+    });
+    const json = await antwort.json();
+    if (!antwort.ok) { melden(json.fehler || "Fehler", "fehler"); return false; }
+    return true;
+  } catch (e) {
+    melden("Pi nicht erreichbar", "fehler");
+    return false;
+  }
+}
+
+async function fahren(grad) {
+  const rpm = Number($("rpm").value);
+  if (await senden("/api/move", { grad, rpm })) melden(`Fahrt ${grad > 0 ? "+" : ""}${grad}° gestartet`, "ok");
+}
+
+// --- Bedienelemente
+document.querySelectorAll("[data-grad]").forEach((b) =>
+  b.addEventListener("click", () => fahren(Number(b.dataset.grad))));
+$("fahren").addEventListener("click", () => fahren(Number($("grad").value)));
+$("stop").addEventListener("click", async () => {
+  if (await senden("/api/stop")) melden("Gestoppt", "ok");
+});
+$("rpm").addEventListener("input", () => { $("rpm-wert").textContent = $("rpm").value; });
+$("senden").addEventListener("click", async () => {
+  if (await senden("/api/text", { text: $("text").value, farbe: $("farbe").value })) melden("Text angezeigt", "ok");
+});
+$("text").addEventListener("keydown", (e) => { if (e.key === "Enter") $("senden").click(); });
+
+// --- Status alle 0.5 s abfragen
+let ersterStatus = true;
+async function statusHolen() {
+  try {
+    const z = await (await fetch("/api/status")).json();
+    $("punkt").classList.toggle("ok", z.verbunden);
+    let text;
+    if (!z.verbunden) text = "Keine Verbindung zum ESP32";
+    else if (z.limit) text = `Am Endschalter ${SEITE[z.limit] || z.limit} gestoppt`;
+    else if (z.busy) text = `Fährt … ${Math.round(z.fortschritt * 100)} %`;
+    else text = "Bereit";
+    $("status-text").textContent = text;
+    $("balken").style.width = (z.busy ? z.fortschritt * 100 : 0) + "%";
+    $("sw-left").classList.toggle("an", z.schalter.left);
+    $("sw-right").classList.toggle("an", z.schalter.right);
+    $("fehler").textContent = z.fehler || "";
+    document.querySelectorAll("[data-grad], #fahren").forEach((b) => { b.disabled = !z.verbunden || z.busy; });
+    if (ersterStatus) {      // aktuellen Matrix-Text ins Feld uebernehmen
+      $("text").value = z.text;
+      $("farbe").value = z.farbe;
+      ersterStatus = false;
+    }
+  } catch (e) {
+    $("punkt").classList.remove("ok");
+    $("status-text").textContent = "Pi nicht erreichbar";
+  }
+}
+statusHolen();
+setInterval(statusHolen, 500);
+</script>
+</body>
+</html>

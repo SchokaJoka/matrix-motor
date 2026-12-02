@@ -7,6 +7,7 @@ Python-Skripte, die gleichzeitig die **LED-Matrix** (2 Panels 64x64 = 128 x 64 P
 * `matrix_motor.py`: gemeinsame Grundlage. Erstellt Matrix und Motor mit unseren Einstellungen.
 * `esp32_motor.py`: Motor-Bibliothek (unveränderte Kopie von `esp32-pi-instructions/esp32-motor-ctl.py`)
 * `beispiel_matrix_motor.py`: Beispiel. Der Motor fährt ein kleines Programm ab, die Matrix zeigt Name, Winkel, Drehzahl, einen Fortschrittsbalken und einen Zeiger, der sich mit der Welle mitdreht.
+* `webserver.py` und `web/index.html`: Webseite zum Steuern im lokalen Netzwerk (siehe "Webseite")
 * `start.sh`: Startskript (wichtig, siehe unten)
 * `fonts/`: drei Schriften aus der Matrix-Bibliothek (4x6, 6x10, 7x13B)
 
@@ -101,6 +102,44 @@ Danach `plaza-info` wieder starten:
 ```bash
 sudo systemctl start plaza-info.service
 ```
+
+---
+
+## Webseite (Steuerung per Handy oder Laptop)
+
+`webserver.py` startet eine Webseite, die jedes Gerät im **selben Netzwerk** wie der Pi öffnen kann. Darauf gibt es:
+
+* Status: Verbindung zum ESP32, Fortschritt der Fahrt, Zustand der beiden Endschalter
+* einen großen STOP-Knopf
+* Knöpfe für feste Winkel, einen eigenen Winkel und einen Regler für die Drehzahl
+* ein Textfeld mit Farbwahl: der Text erscheint auf der Matrix (lange Texte laufen durch)
+
+Die Matrix zeigt unten zusätzlich eine Statuszeile und rechts unten "L" und "R" für die Endschalter.
+
+Starten (auf dem Pi, `(rgbmatrix)` muss im Prompt stehen):
+
+```bash
+sudo systemctl stop plaza-info.service
+cd ~/Documents/matrix-motor
+./start.sh webserver.py
+```
+
+Im Terminal erscheinen dann zwei Adressen, z. B.:
+
+```
+http://PiMen5.local:8080
+http://192.168.1.42:8080
+```
+
+Eine davon im Browser öffnen. Funktioniert die `.local`-Adresse nicht (oft bei Android), die Adresse mit der Zahl nehmen. Beenden mit Strg+C im Terminal.
+
+Anderen Port verwenden: `./start.sh webserver.py 80` (dann reicht `http://PiMen5.local`).
+
+**Wichtig:**
+
+* Jeder im selben Netzwerk kann die Seite öffnen und den Motor bewegen. Nur in einem vertrauenswürdigen Netzwerk verwenden.
+* Manche Netzwerke (z. B. Schul- oder Firmen-WLAN, eduroam, Gäste-WLAN) blockieren Verbindungen zwischen Geräten. Dann lädt die Seite nicht, obwohl alles richtig läuft. Test: Handy-Hotspot verwenden und Pi und Laptop beide damit verbinden.
+* Die Seite fragt den Status 2-mal pro Sekunde ab. Das betrifft nur das WLAN, nicht die Bluetooth-Verbindung zum ESP32 (die fragt der Pi selbst 4-mal pro Sekunde ab, egal wie viele Browser offen sind).
 
 ---
 
