@@ -1,21 +1,21 @@
 """
-esp32_motor.py - Ansteuerung des ESP32-Schrittmotors per Bluetooth.
+esp32_motor.py - Control the ESP32 stepper motor over Bluetooth.
 
-Die Verbindung ist mit einem Passwort geschuetzt (Challenge-Response,
-HMAC-SHA256). Das Passwort selbst wird dabei nie uebertragen.
+The connection is protected by a password (challenge-response,
+HMAC-SHA256). The password itself is never transmitted.
 
-Der ESP32 ueberwacht zwei Endschalter. Ist der Schalter in Fahrtrichtung
-ausgeloest, lehnt er die Fahrt ab oder stoppt unterwegs. Beides meldet
-diese Bibliothek als MotorLimitError.
+The ESP32 monitors two limit switches. If the switch in the direction of
+travel is triggered, it rejects the move or stops on the way. This library
+reports both as MotorLimitError.
 
-Beispiel:
+Example:
     from esp32_motor import Esp32Motor, MotorLimitError
 
-    with Esp32Motor("E4:65:B8:82:F7:CE", password="geheim") as motor:
+    with Esp32Motor("E4:65:B8:82:F7:CE", password="secret") as motor:
         try:
             motor.rotate_degrees(90)
         except MotorLimitError as e:
-            print("Endschalter erreicht:", e.side)
+            print("Limit switch reached:", e.side)
 """
 
 import hashlib
@@ -27,49 +27,49 @@ import time
 
 log = logging.getLogger(__name__)
 
-MIN_SPEED_US = 600     # muss zur Firmware passen (MIN_SPEED_US im .ino)
+MIN_SPEED_US = 600     # must match the firmware (MIN_SPEED_US in the .ino)
 MAX_SPEED_US = 20000
 MAX_STEPS = 100_000
 MAX_PAUSE_MS = 10_000
-QUEUE_SIZE = 64        # Platz in der Warteschlange des ESP32
-SEQ_CHUNK = 16         # Abschnitte pro SEQ-Zeile
+QUEUE_SIZE = 64        # size of the ESP32's move queue
+SEQ_CHUNK = 16         # segments per SEQ line
 
 
-# ---------------------------------------------------------------- Fehler
+# ---------------------------------------------------------------- Errors
 
 class MotorError(Exception):
-    """Basisklasse fuer alle Fehler dieser Bibliothek."""
+    """Base class for all errors of this library."""
 
 
 class MotorConnectionError(MotorError):
-    """Bluetooth-Verbindung fehlgeschlagen oder abgebrochen."""
+    """Bluetooth connection failed or was lost."""
 
 
 class MotorAuthError(MotorError):
-    """Passwort falsch oder Anmeldung gesperrt."""
+    """Wrong password or login locked."""
 
 
 class MotorBusyError(MotorError):
-    """Motor faehrt noch, neuer Fahrbefehl wurde abgelehnt."""
+    """Motor is still moving, the new move command was rejected."""
 
 
 class MotorCommandError(MotorError):
-    """ESP32 hat den Befehl als ungueltig abgelehnt."""
+    """The ESP32 rejected the command as invalid."""
 
 
 class MotorTimeoutError(MotorError):
-    """Keine rechtzeitige Antwort vom ESP32."""
+    """No answer from the ESP32 in time."""
 
 
 class MotorLimitError(MotorError):
     """
-    Endschalter ausgeloest: Fahrt abgelehnt oder unterwegs gestoppt.
-    side: "left" oder "right"
+    Limit switch triggered: move rejected or stopped on the way.
+    side: "left" or "right"
     """
 
     def __init__(self, side: str, message: str = None):
         self.side = side
-        super().__init__(message or f"Endschalter {side} ausgeloest")
+        super().__init__(message or f"Limit switch {side} triggered")
 
 
 # ---------------------------------------------------------------- Motor
@@ -93,10 +93,10 @@ class Esp32Motor:
         self._limit_hit = None          # "left" / "right" / None
         self._lock = threading.RLock()
 
-    # ------------------------------------------------ Verbindung
+    # ------------------------------------------------ Connection
 
     def connect(self) -> None:
-        """Baut die Bluetooth-Verbindung auf und meldet sich an."""
+        """Opens the Bluetooth connection and logs in."""
         with self._lock:
             if self._sock:
                 return
@@ -110,33 +110,33 @@ class Esp32Motor:
                     sock.connect((self.mac, self.channel))
                     self._sock = sock
                     self._buffer = b""
-                    log.info("Verbunden mit %s", self.mac)
+                    log.info("Connected to %s", self.mac)
 
-                    # Anmelden (bei falschem Passwort kein erneuter Versuch)
+                    # Log in (no retry on a wrong password)
                     self._authenticate()
 
-                    # Zustand abgleichen, falls der Motor noch faehrt
+                    # Sync state in case the motor is still moving
                     self._moving = self._parse_status(self._command("STATUS"))["busy"]
                     return
                 except OSError as e:
                     last_error = e
-                    log.warning("Verbindungsversuch %d/%d fehlgeschlagen: %s",
+                    log.warning("Connection attempt %d/%d failed: %s",
                                 attempt, self.connect_retries, e)
                     if sock:
                         sock.close()
                     self._sock = None
                     time.sleep(2)
-            raise MotorConnectionError(f"ESP32 {self.mac} nicht erreichbar: {last_error}")
+            raise MotorConnectionError(f"ESP32 {self.mac} not reachable: {last_error}")
 
     def close(self) -> None:
-        """Trennt die Verbindung."""
+        """Closes the connection."""
         with self._lock:
             if self._sock:
                 try:
                     self._sock.close()
                 finally:
                     self._sock = None
-                log.info("Verbindung getrennt.")
+                log.info("Disconnected.")
 
     @property
     def is_connected(self) -> bool:
@@ -144,14 +144,14 @@ class Esp32Motor:
 
     @property
     def is_moving(self) -> bool:
-        """Letzter bekannter Zustand (ohne Nachfrage beim ESP32)."""
+        """Last known state (without asking the ESP32)."""
         return self._moving
 
     @property
     def stopped_at_limit(self):
         """
-        "left" / "right", wenn die letzte Fahrt an einem Endschalter gestoppt hat,
-        sonst None. Wird beim naechsten erfolgreich gestarteten move() zurueckgesetzt.
+        "left" / "right" if the last move stopped at a limit switch,
+        otherwise None. Reset by the next successfully started move().
         """
         return self._limit_hit
 
@@ -162,63 +162,63 @@ class Esp32Motor:
     def __exit__(self, *exc):
         self.close()
 
-    # ------------------------------------------------ Fahrbefehle
+    # ------------------------------------------------ Move commands
 
     def move(self, direction: str, steps: int, speed_us: int = None,
              wait: bool = True) -> None:
         """
-        Faehrt eine Anzahl Schritte.
-        direction: "right" (Uhrzeigersinn) oder "left"
-        speed_us:  Halbperiode in Mikrosekunden, kleiner = schneller
-        wait:      True = blockiert bis die Fahrt fertig ist
+        Moves a number of steps.
+        direction: "right" (clockwise) or "left"
+        speed_us:  half period in microseconds, smaller = faster
+        wait:      True = block until the move is finished
 
-        Wirft MotorLimitError, wenn der Endschalter in Fahrtrichtung schon
-        ausgeloest ist oder (bei wait=True) die Fahrt dort gestoppt hat.
+        Raises MotorLimitError if the limit switch in the direction of travel
+        is already triggered or (with wait=True) the move stopped there.
         """
         direction = direction.lower()
         if direction not in ("left", "right"):
-            raise ValueError("direction muss 'left' oder 'right' sein")
+            raise ValueError("direction must be 'left' or 'right'")
         steps = int(steps)
         if not 1 <= steps <= MAX_STEPS:
-            raise ValueError(f"steps muss zwischen 1 und {MAX_STEPS} liegen")
+            raise ValueError(f"steps must be between 1 and {MAX_STEPS}")
         speed_us = int(speed_us or self.default_speed_us)
         if not MIN_SPEED_US <= speed_us <= MAX_SPEED_US:
-            raise ValueError(f"speed_us muss zwischen {MIN_SPEED_US} und {MAX_SPEED_US} liegen")
+            raise ValueError(f"speed_us must be between {MIN_SPEED_US} and {MAX_SPEED_US}")
 
         with self._lock:
-            # Kein automatisches Wiederholen: ein doppelter MOVE wuerde doppelt fahren
+            # No automatic retry: a duplicated MOVE would move twice
             answer = self._command(f"MOVE {direction} {steps} {speed_us}")
             if answer == "OK":
                 self._moving = True
                 self._limit_hit = None
                 self._expected_end = time.monotonic() + steps * 2 * speed_us / 1_000_000
-                log.info("Fahrt gestartet: %s, %d Schritte, %d us", direction, steps, speed_us)
+                log.info("Move started: %s, %d steps, %d us", direction, steps, speed_us)
             elif answer.startswith("BUSY"):
-                raise MotorBusyError(f"Motor faehrt noch ({answer})")
+                raise MotorBusyError(f"Motor is still moving ({answer})")
             elif answer.startswith("ERR limit"):
                 side = answer.split()[-1]
                 raise MotorLimitError(
-                    side, f"Endschalter {side} ist ausgeloest, Fahrt nach {direction} nicht erlaubt")
+                    side, f"Limit switch {side} is triggered, moving {direction} not allowed")
             elif answer.startswith("ERR"):
                 raise MotorCommandError(answer[4:])
             else:
-                raise MotorError(f"Unerwartete Antwort: {answer}")
+                raise MotorError(f"Unexpected answer: {answer}")
 
             if wait:
                 self.wait_until_done()
 
     def move_sequence(self, segments, wait: bool = True) -> None:
         """
-        Schickt mehrere Fahrten gebuendelt. Der ESP32 spielt sie direkt
-        hintereinander ab, ohne Bluetooth-Rundreise dazwischen.
+        Sends several moves as one batch. The ESP32 plays them back to back,
+        without a Bluetooth round trip in between.
 
-        segments: Liste aus
-            ("right" / "left", steps, speed_us)   Fahrt
-            ("pause", ms)                         Pause, Motor steht
+        segments: list of
+            ("right" / "left", steps, speed_us)   move
+            ("pause", ms)                         pause, motor stands still
 
-        Laeuft schon eine Fahrt, werden die Abschnitte hinten angehaengt.
-        Lange Listen werden in Stuecken nachgeschoben, sobald der ESP32 Platz hat.
-        Ein Endschalter stoppt die ganze Folge (MotorLimitError).
+        If a move is already running, the segments are appended to the queue.
+        Long lists are sent in chunks as soon as the ESP32 has room.
+        A limit switch stops the whole sequence (MotorLimitError).
         """
         parts, duration = [], 0.0
         for seg in segments:
@@ -239,51 +239,51 @@ class Esp32Motor:
                     self._moving = True
                 elif answer.startswith("ERR limit"):
                     side = answer.split()[-1]
-                    raise MotorLimitError(side, f"Endschalter {side} ist ausgeloest")
+                    raise MotorLimitError(side, f"Limit switch {side} is triggered")
                 elif answer.startswith("ERR queue full"):
-                    raise MotorBusyError(f"Warteschlange des ESP32 voll ({answer})")
+                    raise MotorBusyError(f"ESP32 queue is full ({answer})")
                 elif answer.startswith("ERR"):
                     raise MotorCommandError(answer[4:])
                 else:
-                    raise MotorError(f"Unerwartete Antwort: {answer}")
-            # Obere Schranke, nur fuer den Timeout in wait_until_done()
+                    raise MotorError(f"Unexpected answer: {answer}")
+            # Upper bound, only used for the timeout in wait_until_done()
             self._expected_end = max(self._expected_end, time.monotonic()) + duration
-            log.info("Folge gestartet: %d Abschnitte, ca. %.2f s", len(parts), duration)
+            log.info("Sequence started: %d segments, about %.2f s", len(parts), duration)
 
             if wait:
                 self.wait_until_done()
 
     @staticmethod
     def _format_segment(seg) -> tuple:
-        """Prueft einen Abschnitt, liefert (Text fuer SEQ, Dauer in Sekunden)."""
+        """Validates a segment, returns (text for SEQ, duration in seconds)."""
         kind = str(seg[0]).lower()
         if kind == "pause":
             ms = int(seg[1])
             if not 1 <= ms <= MAX_PAUSE_MS:
-                raise ValueError(f"Pause muss zwischen 1 und {MAX_PAUSE_MS} ms liegen")
+                raise ValueError(f"pause must be between 1 and {MAX_PAUSE_MS} ms")
             return f"pause {ms}", ms / 1000
         if kind not in ("left", "right"):
-            raise ValueError("Abschnitt muss 'left', 'right' oder 'pause' sein")
+            raise ValueError("segment must be 'left', 'right' or 'pause'")
         steps, speed_us = int(seg[1]), int(seg[2])
         if not 1 <= steps <= MAX_STEPS:
-            raise ValueError(f"steps muss zwischen 1 und {MAX_STEPS} liegen")
+            raise ValueError(f"steps must be between 1 and {MAX_STEPS}")
         if not MIN_SPEED_US <= speed_us <= MAX_SPEED_US:
-            raise ValueError(f"speed_us muss zwischen {MIN_SPEED_US} und {MAX_SPEED_US} liegen")
+            raise ValueError(f"speed_us must be between {MIN_SPEED_US} and {MAX_SPEED_US}")
         return f"{kind} {steps} {speed_us}", steps * 2 * speed_us / 1_000_000
 
     def _wait_for_queue_space(self, needed: int) -> None:
-        """Wartet, bis in der Warteschlange des ESP32 Platz fuer 'needed' Abschnitte ist."""
+        """Waits until the ESP32 queue has room for 'needed' segments."""
         while True:
             status = self._parse_status(self._command("STATUS"))
             if self._limit_hit:
                 raise MotorLimitError(self._limit_hit,
-                                      f"Folge am Endschalter {self._limit_hit} gestoppt")
+                                      f"Sequence stopped at limit switch {self._limit_hit}")
             if not status["busy"] or QUEUE_SIZE - status["queued"] >= needed:
                 return
             time.sleep(0.05)
 
     def rotate_degrees(self, degrees: float, speed_us: int = None, wait: bool = True) -> None:
-        """Dreht um einen Winkel. Positiv = rechts, negativ = links."""
+        """Rotates by an angle. Positive = right, negative = left."""
         steps = round(abs(degrees) / 360 * self.steps_per_rev)
         if steps == 0:
             return
@@ -291,17 +291,17 @@ class Esp32Motor:
 
     def rotate_revolutions(self, revolutions: float, speed_us: int = None,
                            wait: bool = True) -> None:
-        """Dreht um ganze oder halbe Umdrehungen. Positiv = rechts."""
+        """Rotates by whole or partial revolutions. Positive = right."""
         self.rotate_degrees(revolutions * 360, speed_us, wait)
 
     def rpm_to_speed_us(self, rpm: float) -> int:
-        """Rechnet Umdrehungen pro Minute in speed_us um."""
+        """Converts revolutions per minute to speed_us."""
         return round(60_000_000 / (rpm * self.steps_per_rev * 2))
 
     def wait_until_done(self, timeout: float = None) -> None:
         """
-        Blockiert, bis der ESP32 'DONE' oder 'LIMIT' meldet.
-        Wirft MotorLimitError, wenn die letzte Fahrt an einem Endschalter gestoppt hat.
+        Blocks until the ESP32 reports 'DONE' or 'LIMIT'.
+        Raises MotorLimitError if the last move stopped at a limit switch.
         """
         with self._lock:
             if self._moving:
@@ -311,33 +311,34 @@ class Esp32Motor:
                 while self._moving:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise MotorTimeoutError("Motor hat die Fahrt nicht rechtzeitig beendet")
+                        raise MotorTimeoutError("Motor did not finish the move in time")
                     answer = self._read_line(remaining)
                     if answer == "DONE":
                         self._moving = False
-                        log.info("Fahrt beendet.")
+                        log.info("Move finished.")
                     elif answer.startswith("LIMIT "):
                         self._handle_limit_message(answer)
                     elif answer:
-                        log.debug("Unerwartete Nachricht beim Warten: %s", answer)
+                        log.debug("Unexpected message while waiting: %s", answer)
 
             if self._limit_hit:
                 raise MotorLimitError(self._limit_hit,
-                                      f"Fahrt am Endschalter {self._limit_hit} gestoppt")
+                                      f"Move stopped at limit switch {self._limit_hit}")
 
     def stop(self) -> None:
-        """Stoppt den Motor sofort."""
+        """Stops the motor immediately."""
         with self._lock:
             answer = self._command_with_reconnect("STOP")
             if answer != "STOPPED":
-                raise MotorError(f"Unerwartete Antwort auf STOP: {answer}")
+                raise MotorError(f"Unexpected answer to STOP: {answer}")
             self._moving = False
-            log.info("Motor gestoppt.")
+            log.info("Motor stopped.")
 
     def status(self) -> dict:
         """
-        Fragt den ESP32: {'busy': bool, 'remaining': int, 'limit': "left"/"right"/None}
-        'limit' zeigt, ob die letzte Fahrt an einem Endschalter gestoppt hat.
+        Asks the ESP32: {'busy': bool, 'remaining': int, 'queued': int,
+                         'limit': "left"/"right"/None}
+        'limit' shows whether the last move stopped at a limit switch.
         """
         with self._lock:
             result = self._parse_status(self._command_with_reconnect("STATUS"))
@@ -346,32 +347,32 @@ class Esp32Motor:
             return result
 
     def limits(self) -> dict:
-        """Fragt den aktuellen Zustand der Endschalter: {'left': bool, 'right': bool}"""
+        """Asks for the current state of the limit switches: {'left': bool, 'right': bool}"""
         with self._lock:
             answer = self._command_with_reconnect("LIMITS")
             parts = answer.split()
             if len(parts) != 3 or parts[0] != "LIMITS":
-                raise MotorError(f"Unerwartete Antwort auf LIMITS: {answer}")
+                raise MotorError(f"Unexpected answer to LIMITS: {answer}")
             return {"left": parts[1] == "1", "right": parts[2] == "1"}
 
-    # ------------------------------------------------ intern
+    # ------------------------------------------------ Internal
 
     def _handle_limit_message(self, answer: str) -> None:
-        """Verarbeitet 'LIMIT left' / 'LIMIT right' vom ESP32."""
+        """Handles 'LIMIT left' / 'LIMIT right' from the ESP32."""
         side = answer.split()[1] if len(answer.split()) > 1 else "?"
         self._moving = False
         self._limit_hit = side
-        log.warning("Fahrt am Endschalter %s gestoppt.", side)
+        log.warning("Move stopped at limit switch %s.", side)
 
     def _authenticate(self) -> None:
-        """Challenge-Response-Anmeldung: das Passwort wird nie gesendet."""
+        """Challenge-response login: the password is never sent."""
         answer = self._command("HELLO")
         if not answer.startswith("CHALLENGE "):
             self.close()
             if answer == "ERR locked":
-                raise MotorAuthError("Anmeldung gesperrt (zu viele Fehlversuche). "
-                                     "30 Sekunden warten.")
-            raise MotorAuthError(f"Anmeldung nicht moeglich: {answer}")
+                raise MotorAuthError("Login locked (too many failed attempts). "
+                                     "Wait 30 seconds.")
+            raise MotorAuthError(f"Login not possible: {answer}")
 
         nonce = answer.split(" ", 1)[1]
         digest = hmac.new(self.password.encode(), nonce.encode(),
@@ -381,9 +382,9 @@ class Esp32Motor:
         if answer != "AUTH OK":
             self.close()
             if answer == "AUTH FAIL":
-                raise MotorAuthError("Passwort falsch.")
-            raise MotorAuthError(f"Anmeldung abgelehnt: {answer}")
-        log.info("Anmeldung erfolgreich.")
+                raise MotorAuthError("Wrong password.")
+            raise MotorAuthError(f"Login rejected: {answer}")
+        log.info("Login successful.")
 
     @staticmethod
     def _parse_status(answer: str) -> dict:
@@ -391,41 +392,41 @@ class Esp32Motor:
             return {"busy": False, "remaining": 0, "queued": 0}
         if answer.startswith("BUSY"):
             parts = answer.split()
-            # Aeltere Firmware schickt nur "BUSY <schritte>"
+            # Older firmware only sends "BUSY <steps>"
             queued = int(parts[2]) if len(parts) > 2 else 0
             return {"busy": True, "remaining": int(parts[1]), "queued": queued}
-        raise MotorError(f"Unerwartete Status-Antwort: {answer}")
+        raise MotorError(f"Unexpected status answer: {answer}")
 
     def _ensure_connected(self) -> None:
         if self._sock is None:
             self.connect()
 
     def _command_with_reconnect(self, line: str) -> str:
-        """Nur fuer Befehle, die man gefahrlos wiederholen kann (STATUS, STOP, LIMITS)."""
+        """Only for commands that are safe to repeat (STATUS, STOP, LIMITS)."""
         try:
             return self._command(line)
         except MotorConnectionError:
-            log.warning("Verbindung verloren, verbinde neu ...")
+            log.warning("Connection lost, reconnecting ...")
             self.close()
             self.connect()
             return self._command(line)
 
     def _command(self, line: str, timeout: float = None) -> str:
-        """Sendet eine Zeile und liefert die erste Antwort, die kein DONE/LIMIT ist."""
+        """Sends a line and returns the first answer that is not DONE/LIMIT."""
         self._ensure_connected()
         self._send_line(line)
         deadline = time.monotonic() + (timeout or self.response_timeout)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise MotorTimeoutError(f"Keine Antwort auf '{line.split()[0]}'")
+                raise MotorTimeoutError(f"No answer to '{line.split()[0]}'")
             answer = self._read_line(remaining)
             if answer == "DONE":
-                # Gehoert zu einer frueheren Fahrt
+                # Belongs to an earlier move
                 self._moving = False
                 continue
             if answer.startswith("LIMIT "):
-                # Gehoert ebenfalls zu einer frueheren Fahrt
+                # Also belongs to an earlier move
                 self._handle_limit_message(answer)
                 continue
             if answer:
@@ -433,27 +434,27 @@ class Esp32Motor:
 
     def _send_line(self, line: str) -> None:
         if self._sock is None:
-            raise MotorConnectionError("Nicht verbunden")
+            raise MotorConnectionError("Not connected")
         try:
             self._sock.sendall((line + "\n").encode())
         except OSError as e:
             self.close()
-            raise MotorConnectionError(f"Senden fehlgeschlagen: {e}") from e
+            raise MotorConnectionError(f"Sending failed: {e}") from e
 
     def _read_line(self, timeout: float) -> str:
         if self._sock is None:
-            raise MotorConnectionError("Nicht verbunden")
+            raise MotorConnectionError("Not connected")
         self._sock.settimeout(timeout)
         try:
             while b"\n" not in self._buffer:
                 chunk = self._sock.recv(256)
                 if not chunk:
-                    raise ConnectionError("ESP32 hat die Verbindung getrennt")
+                    raise ConnectionError("ESP32 closed the connection")
                 self._buffer += chunk
         except socket.timeout as e:
-            raise MotorTimeoutError(f"Keine Antwort innerhalb von {timeout:.1f} s") from e
+            raise MotorTimeoutError(f"No answer within {timeout:.1f} s") from e
         except OSError as e:
             self.close()
-            raise MotorConnectionError(f"Verbindung abgebrochen: {e}") from e
+            raise MotorConnectionError(f"Connection lost: {e}") from e
         line, self._buffer = self._buffer.split(b"\n", 1)
         return line.decode(errors="ignore").strip()

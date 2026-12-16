@@ -1,37 +1,37 @@
 #!/bin/bash
-# start.sh - startet ein Matrix+Motor-Skript richtig.
+# start.sh - starts a matrix+motor script the right way.
 #
-#   ./start.sh beispiel_matrix_motor.py
+#   ./start.sh example_matrix_motor.py
 #
-# Warum ein eigenes Startskript?
-#   - Die LED-Matrix braucht root-Rechte (sudo).
-#   - sudo loescht aber die Umgebungsvariablen, also auch MOTOR_PASSWORD.
-#   Darum wird das Passwort hier ausdruecklich an sudo weitergegeben.
+# Why a separate start script?
+#   - The LED matrix needs root privileges (sudo).
+#   - But sudo clears the environment variables, including MOTOR_PASSWORD.
+#   So the password is passed to sudo explicitly here.
 
 cd "$(dirname "$0")"
 
 if [ -z "$1" ]; then
-  echo "Verwendung: ./start.sh <skript.py>"
+  echo "Usage: ./start.sh <script.py>"
   exit 1
 fi
 
 if [ -z "$MOTOR_PASSWORD" ]; then
-  echo "MOTOR_PASSWORD ist nicht gesetzt."
-  echo "Pruefen mit:  grep MOTOR_PASSWORD ~/.bashrc"
+  echo "MOTOR_PASSWORD is not set."
+  echo "Check with:  grep MOTOR_PASSWORD ~/.bashrc"
   exit 1
 fi
 
-# Laeuft plaza-info noch? Dann ist die Matrix belegt.
+# Is plaza-info still running? Then the matrix is in use.
 if systemctl is-active --quiet plaza-info.service; then
-  echo "plaza-info.service laeuft noch und belegt die Matrix."
-  echo "Zuerst stoppen:  sudo systemctl stop plaza-info.service"
+  echo "plaza-info.service is still running and uses the matrix."
+  echo "Stop it first:  sudo systemctl stop plaza-info.service"
   exit 1
 fi
 
-# Welches Python? Reihenfolge:
-#   1. die gerade aktive virtuelle Umgebung (z.B. "(rgbmatrix)" im Prompt)
-#   2. ~/matrix-venv (siehe README)
-#   3. das System-Python
+# Which Python? Order:
+#   1. the currently active virtual environment (e.g. "(rgbmatrix)" in the prompt)
+#   2. ~/matrix-venv (see README)
+#   3. the system Python
 PYTHON=python3
 if [ -n "$VIRTUAL_ENV" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then
   PYTHON="$VIRTUAL_ENV/bin/python"
@@ -40,10 +40,10 @@ elif [ -x "$HOME/matrix-venv/bin/python" ]; then
 fi
 
 if ! sudo "$PYTHON" -c "import rgbmatrix" 2>/dev/null; then
-  echo "Python-Modul 'rgbmatrix' fehlt fuer: $PYTHON"
-  echo "Siehe README.md, Abschnitt 'Einrichten'."
+  echo "Python module 'rgbmatrix' is missing for: $PYTHON"
+  echo "See README.md, section 'Setup'."
   exit 1
 fi
-echo "Verwende Python: $PYTHON"
+echo "Using Python: $PYTHON"
 
 exec sudo MOTOR_PASSWORD="$MOTOR_PASSWORD" "$PYTHON" "$@"

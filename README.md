@@ -1,75 +1,77 @@
 # Matrix + Motor
 
-Python-Skripte, die gleichzeitig die **LED-Matrix** (2 Panels 64x64 = 128 x 64 Pixel) und den **ESP32-Schrittmotor** (per Bluetooth) steuern.
+Python scripts that control the **LED matrix** (2 panels 64x64 = 128 x 64 pixels) and the **ESP32 stepper motor** (over Bluetooth) at the same time.
 
-## Inhalt des Ordners
+## Contents of this folder
 
-* `matrix_motor.py`: gemeinsame Grundlage. Erstellt Matrix und Motor mit unseren Einstellungen.
-* `esp32_motor.py`: Motor-Bibliothek (unveränderte Kopie von `esp32-pi-instructions/esp32-motor-ctl.py`)
-* `beispiel_matrix_motor.py`: Beispiel. Der Motor fährt ein kleines Programm ab, die Matrix zeigt Name, Winkel, Drehzahl, einen Fortschrittsbalken und einen Zeiger, der sich mit der Welle mitdreht.
-* `webserver.py` und `web/index.html`: Webseite zum Steuern im lokalen Netzwerk (siehe "Webseite")
-* `start.sh`: Startskript (wichtig, siehe unten)
-* `fonts/`: drei Schriften aus der Matrix-Bibliothek (4x6, 6x10, 7x13B)
-
----
-
-## So funktionieren die Matrix-Beispiele (samples)
-
-Die Beispiele in `RGB-Matrix-Px-xx/example/Raspberry-Pi/bindings/python/samples/` sind alle gleich aufgebaut:
-
-1. `samplebase.py` liest die Kommandozeilen-Optionen (`--led-rows`, `--led-chain`, `--led-slowdown-gpio` …), füllt damit ein `RGBMatrixOptions`-Objekt und erstellt die `RGBMatrix`.
-2. Jedes Beispiel ist eine Klasse, die von `SampleBase` erbt und eine Methode `run()` hat. Dort wird gezeichnet.
-3. Gezeichnet wird so:
-   * `canvas = matrix.CreateFrameCanvas()` erstellt eine unsichtbare Zeichenfläche
-   * darauf zeichnen: `canvas.SetPixel(x, y, r, g, b)`, `canvas.Fill(...)`, `canvas.Clear()`, `graphics.DrawText(...)`, `graphics.DrawLine(...)`, `graphics.DrawCircle(...)`, `canvas.SetImage(pillow_bild)`
-   * `canvas = matrix.SwapOnVSync(canvas)` zeigt das fertige Bild an und gibt die nächste freie Fläche zurück (Doppelpufferung, kein Flackern)
-
-In diesem Ordner ersetzt `create_matrix()` die `SampleBase`. Die Einstellungen sind fest eingetragen (dieselben wie bei `plaza-info`), man muss also keine `--led-...`-Optionen mehr angeben.
+* `matrix_motor.py`: shared base. Creates the matrix and the motor with our settings.
+* `esp32_motor.py`: motor library (Bluetooth protocol, login, `move`, `move_sequence`, `stop`, `status`, `limits`)
+* `example_matrix_motor.py`: example. The motor runs a small program, the matrix shows name, angle, speed, a progress bar and a pointer that turns with the shaft.
+* `webserver.py` and `web/index.html`: web page to control everything in the local network (see "Web page")
+* `game.py` and `web/game.html`: "Star Catcher", a game on the matrix with the motor as score counter (see "Game")
+* `remote_control.py` and `web/remote_control.html`: drive the motor with the keyboard, with adjustable speed (see "Remote control")
+* `start.sh`: start script (important, see below)
+* `fonts/`: fonts from the matrix library (4x6, 6x10, 7x13B, 9x18B)
 
 ---
 
-## Das Problem mit sudo (und die Lösung)
+## How the matrix samples work
 
-* Die **Matrix** braucht root-Rechte, also `sudo`.
-* Der **Motor** braucht das Passwort aus `MOTOR_PASSWORD`. `sudo` löscht aber die Umgebungsvariablen. Deshalb hieß es bisher "ohne sudo starten".
+The samples in `RGB-Matrix-Px-xx/example/Raspberry-Pi/bindings/python/samples/` all share the same structure:
 
-`start.sh` löst das: Es gibt das Passwort ausdrücklich an `sudo` weiter. Darum Skripte **immer** so starten:
+1. `samplebase.py` reads the command line options (`--led-rows`, `--led-chain`, `--led-slowdown-gpio` …), fills an `RGBMatrixOptions` object with them and creates the `RGBMatrix`.
+2. Every sample is a class that inherits from `SampleBase` and has a `run()` method. That is where the drawing happens.
+3. Drawing works like this:
+   * `canvas = matrix.CreateFrameCanvas()` creates an invisible canvas
+   * draw on it: `canvas.SetPixel(x, y, r, g, b)`, `canvas.Fill(...)`, `canvas.Clear()`, `graphics.DrawText(...)`, `graphics.DrawLine(...)`, `graphics.DrawCircle(...)`, `canvas.SetImage(pillow_image)`
+   * `canvas = matrix.SwapOnVSync(canvas)` shows the finished image and returns the next free canvas (double buffering, no flicker)
+
+In this folder `create_matrix()` replaces `SampleBase`. The settings are fixed (the same as for `plaza-info`), so there is no need to pass `--led-...` options anymore.
+
+---
+
+## The problem with sudo (and the solution)
+
+* The **matrix** needs root privileges, so `sudo`.
+* The **motor** needs the password from `MOTOR_PASSWORD`. But `sudo` clears the environment variables. That is why it used to say "start without sudo".
+
+`start.sh` solves this: it passes the password to `sudo` explicitly. So **always** start scripts like this:
 
 ```bash
-./start.sh beispiel_matrix_motor.py
+./start.sh example_matrix_motor.py
 ```
 
-Außerdem prüft `start.sh`, ob `plaza-info.service` noch läuft. Der Dienst belegt die Matrix, zwei Programme gleichzeitig gehen nicht.
+`start.sh` also checks whether `plaza-info.service` is still running. That service uses the matrix, two programs at the same time do not work.
 
 ---
 
-## Einrichten auf dem Pi (einmalig)
+## Setup on the Pi (once)
 
-**1. Repository auf den Pi holen:**
+**1. Get the repository onto the Pi:**
 
 ```bash
 cd ~/Documents
 git clone https://github.com/SchokaJoka/matrix-motor.git
 ```
 
-Später Änderungen holen mit `cd ~/Documents/matrix-motor && git pull`.
+Later, fetch changes with `cd ~/Documents/matrix-motor && git pull`.
 
-**2. Startskript ausführbar machen** (auf dem Pi):
+**2. Make the start script executable** (on the Pi):
 
 ```bash
 cd ~/Documents/matrix-motor
 chmod +x start.sh
 ```
 
-**3. Prüfen, ob das Python-Modul `rgbmatrix` schon installiert ist:**
+**3. Check whether the Python module `rgbmatrix` is already installed:**
 
 ```bash
 sudo python3 -c "import rgbmatrix; print('rgbmatrix ok')"
 ```
 
-Erscheint `rgbmatrix ok`, weiter mit Schritt 5. Bei `ModuleNotFoundError` weiter mit Schritt 4.
+If `rgbmatrix ok` appears, continue with step 5. On `ModuleNotFoundError` continue with step 4.
 
-**4. `rgbmatrix` installieren** (nur falls nötig). Wir verwenden eine virtuelle Umgebung, weil `pip install` auf diesem System sonst blockiert ist:
+**4. Install `rgbmatrix`** (only if needed). We use a virtual environment, because `pip install` is blocked on this system otherwise:
 
 ```bash
 sudo apt-get update
@@ -79,25 +81,25 @@ cd ~/Desktop/MENX-Physical-Prototyping/example/Rasberry-Pi
 ~/matrix-venv/bin/pip install .
 ```
 
-Das Kompilieren dauert ein paar Minuten. Danach kontrollieren:
+Compiling takes a few minutes. Then check:
 
 ```bash
 sudo ~/matrix-venv/bin/python -c "import rgbmatrix; print('rgbmatrix ok')"
 ```
 
-`start.sh` erkennt `~/matrix-venv` automatisch und nimmt dann dieses Python.
+`start.sh` detects `~/matrix-venv` automatically and then uses that Python.
 
-**5. Matrix freigeben und Beispiel starten:**
+**5. Free the matrix and start the example:**
 
 ```bash
 sudo systemctl stop plaza-info.service
 cd ~/Documents/matrix-motor
-./start.sh beispiel_matrix_motor.py
+./start.sh example_matrix_motor.py
 ```
 
-Was passieren sollte: Die Matrix zeigt "Verbinde", dann "Verbunden". Danach fährt der Motor vier Fahrten (rechts, links, eine Runde, langsam), und die Matrix zeigt jede Fahrt live an. Am Ende erscheint "Fertig!". Mit Strg+C wird der Motor sofort gestoppt und die Matrix gelöscht.
+What should happen: The matrix shows "Connecting", then "Connected". Then the motor does four moves (right, left, one turn, slow), and the matrix shows each move live. At the end "Done!" appears. Ctrl+C stops the motor immediately and clears the matrix.
 
-Danach `plaza-info` wieder starten:
+Afterwards start `plaza-info` again:
 
 ```bash
 sudo systemctl start plaza-info.service
@@ -105,18 +107,18 @@ sudo systemctl start plaza-info.service
 
 ---
 
-## Webseite (Steuerung per Handy oder Laptop)
+## Web page (control from a phone or laptop)
 
-`webserver.py` startet eine Webseite, die jedes Gerät im **selben Netzwerk** wie der Pi öffnen kann. Darauf gibt es:
+`webserver.py` starts a web page that any device in the **same network** as the Pi can open. It has:
 
-* Status: Verbindung zum ESP32, Fortschritt der Fahrt, Zustand der beiden Endschalter
-* einen großen STOP-Knopf
-* Knöpfe für feste Winkel, einen eigenen Winkel und einen Regler für die Drehzahl
-* ein Textfeld mit Farbwahl: der Text erscheint auf der Matrix (lange Texte laufen durch)
+* Status: connection to the ESP32, progress of the move, state of both limit switches
+* a big STOP button
+* buttons for fixed angles, a custom angle and a slider for the speed
+* a text field with a color picker: the text appears on the matrix (long texts scroll)
 
-Die Matrix zeigt unten zusätzlich eine Statuszeile und rechts unten "L" und "R" für die Endschalter.
+The matrix also shows a status line at the bottom and "L" and "R" for the limit switches in the bottom right corner.
 
-Starten (auf dem Pi, `(rgbmatrix)` muss im Prompt stehen):
+Start (on the Pi):
 
 ```bash
 sudo systemctl stop plaza-info.service
@@ -124,28 +126,57 @@ cd ~/Documents/matrix-motor
 ./start.sh webserver.py
 ```
 
-Im Terminal erscheinen dann zwei Adressen, z. B.:
+The terminal then shows two addresses, e.g.:
 
 ```
 http://PiMen5.local:8080
 http://192.168.1.42:8080
 ```
 
-Eine davon im Browser öffnen. Funktioniert die `.local`-Adresse nicht (oft bei Android), die Adresse mit der Zahl nehmen. Beenden mit Strg+C im Terminal.
+Open one of them in the browser. If the `.local` address does not work (often on Android), use the numeric address. Quit with Ctrl+C in the terminal.
 
-Anderen Port verwenden: `./start.sh webserver.py 80` (dann reicht `http://PiMen5.local`).
+Use another port: `./start.sh webserver.py 80` (then `http://PiMen5.local` is enough).
 
-**Wichtig:**
+**Important:**
 
-* Jeder im selben Netzwerk kann die Seite öffnen und den Motor bewegen. Nur in einem vertrauenswürdigen Netzwerk verwenden.
-* Manche Netzwerke (z. B. Schul- oder Firmen-WLAN, eduroam, Gäste-WLAN) blockieren Verbindungen zwischen Geräten. Dann lädt die Seite nicht, obwohl alles richtig läuft. Test: Handy-Hotspot verwenden und Pi und Laptop beide damit verbinden.
-* Die Seite fragt den Status 2-mal pro Sekunde ab. Das betrifft nur das WLAN, nicht die Bluetooth-Verbindung zum ESP32 (die fragt der Pi selbst 4-mal pro Sekunde ab, egal wie viele Browser offen sind).
+* Anyone in the same network can open the page and move the motor. Only use it in a trusted network.
+* Some networks (e.g. school or company Wi-Fi, eduroam, guest Wi-Fi) block connections between devices. Then the page does not load even though everything runs correctly. Test: use a phone hotspot and connect both the Pi and the laptop to it.
+* The page polls the status twice per second. That only affects the Wi-Fi, not the Bluetooth connection to the ESP32 (the Pi polls that itself 4 times per second, no matter how many browsers are open).
 
 ---
 
-## Eigenes Skript schreiben
+## Game: Star Catcher
 
-Neue Datei im Ordner `matrix-motor` anlegen, z. B. `mein_test.py`:
+```bash
+./start.sh game.py
+```
+
+Open the address shown in the browser. Move the paddle with the buttons or the arrow keys, start with the space bar. Catch yellow stars, avoid red bombs. Every star turns the motor a bit further, and the motor plays sounds (it "sings" at its step frequency).
+
+---
+
+## Remote control
+
+```bash
+./start.sh remote_control.py
+```
+
+Open the address shown in the browser:
+
+| Key | Action |
+|---|---|
+| hold ← / → | drive, release = stop immediately |
+| ↑ / ↓ | faster / slower, also while driving |
+| 1 – 9 | pick a speed level directly |
+| phone | hold the drive buttons, speed via slider or − / + |
+
+There are 12 speed levels (7.5 to 250 rpm). The levels are defined in `LEVELS_US` in `remote_control.py`. High levels are ramped up automatically from standstill so the motor does not stall. Levels 10–12 need the ESP32 firmware with `MIN_SPEED_US = 600`.
+
+---
+
+## Writing your own script
+
+Create a new file in the `matrix-motor` folder, e.g. `my_test.py`:
 
 ```python
 import time
@@ -157,35 +188,40 @@ font = load_font("7x13B.bdf")
 
 with create_motor() as motor:
     canvas.Clear()
-    graphics.DrawText(canvas, font, 2, 20, Color(255, 200, 0), "Achtung!")
+    graphics.DrawText(canvas, font, 2, 20, Color(255, 200, 0), "Attention!")
     canvas = matrix.SwapOnVSync(canvas)
 
-    motor.rotate_degrees(90)          # blockiert, bis der Motor fertig ist
+    motor.rotate_degrees(90)          # blocks until the motor is done
 
     canvas.Clear()
-    graphics.DrawText(canvas, font, 2, 20, Color(0, 255, 80), "Fertig")
+    graphics.DrawText(canvas, font, 2, 20, Color(0, 255, 80), "Done")
     canvas = matrix.SwapOnVSync(canvas)
     time.sleep(2)
 
 matrix.Clear()
 ```
 
-Starten mit `./start.sh mein_test.py`.
+Start with `./start.sh my_test.py`.
 
-**Zwei Arten, Motor und Matrix zu kombinieren:**
+**Two ways to combine motor and matrix:**
 
-* **Nacheinander** (einfach): Bild zeichnen, dann `motor.rotate_degrees(...)` mit `wait=True`. Während der Fahrt bleibt das Bild stehen.
-* **Gleichzeitig** (Animation während der Fahrt): Fahrt mit `wait=False` starten, dann in einer Schleife zeichnen und ab und zu `motor.status()` abfragen, bis `busy` False ist. So macht es `beispiel_matrix_motor.py` in der Funktion `fahre_mit_anzeige()`.
+* **One after the other** (simple): draw the image, then `motor.rotate_degrees(...)` with `wait=True`. The image stays still during the move.
+* **At the same time** (animation during the move): start the move with `wait=False`, then draw in a loop and poll `motor.status()` now and then until `busy` is False. That is what `example_matrix_motor.py` does in the function `move_with_display()`.
 
-`motor.status()` nicht in jedem Bild abfragen, sondern etwa 4-mal pro Sekunde. Jede Abfrage geht über Bluetooth und dauert ein paar Millisekunden.
+Do not poll `motor.status()` every frame, but about 4 times per second. Every poll goes over Bluetooth and takes a few milliseconds.
+
+**Several moves without gaps:** `motor.move_sequence([...])` sends a whole list of moves and pauses at once, and the ESP32 plays them back to back without a Bluetooth round trip in between:
+
+```python
+motor.move_sequence([("right", 40, 1500), ("pause", 60), ("left", 40, 1000)])
+```
 
 ---
 
-## Hinweise
+## Notes
 
-* Koordinaten: x 0 bis 127 (links nach rechts), y 0 bis 63 (oben nach unten). Linkes Panel x 0 bis 63, rechtes Panel x 64 bis 127.
-* Bei `DrawText` ist y die **Grundlinie** des Textes, nicht die Oberkante.
-* Weitere Schriften liegen in `RGB-Matrix-Px-xx/example/Raspberry-Pi/fonts/`. Zum Verwenden in den Ordner `fonts/` kopieren oder den vollständigen Pfad an `load_font()` übergeben.
-* Flackert die Matrix, in `create_matrix()` den Wert `gpio_slowdown` erhöhen (z. B. `create_matrix(gpio_slowdown=5)`).
-* `create_matrix()` stellt `drop_privileges = False` ein. Sonst wechselt die Matrix-Bibliothek nach dem Start auf einen Benutzer mit weniger Rechten, und ein Bluetooth-Neuverbinden könnte danach scheitern.
-* Wird `esp32-motor-ctl.py` geändert, die Kopie `esp32_motor.py` hier ebenfalls aktualisieren.
+* Coordinates: x 0 to 127 (left to right), y 0 to 63 (top to bottom). Left panel x 0 to 63, right panel x 64 to 127.
+* With `DrawText`, y is the **baseline** of the text, not the top edge.
+* More fonts are in `RGB-Matrix-Px-xx/example/Raspberry-Pi/fonts/`. To use one, copy it into the `fonts/` folder or pass the full path to `load_font()`.
+* If the matrix flickers, increase `gpio_slowdown` in `create_matrix()` (e.g. `create_matrix(gpio_slowdown=5)`).
+* `create_matrix()` sets `drop_privileges = False`. Otherwise the matrix library switches to a user with fewer privileges after start, and a Bluetooth reconnect could fail afterwards.

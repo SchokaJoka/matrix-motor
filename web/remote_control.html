@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Remote Control</title>
+<style>
+  :root { --bg: #0e1116; --panel: #1a1f27; --line: #2c333d; --text: #e8ecf1; --muted: #8b96a5;
+          --orange: #ff8c00; --red: #ff4040; --green: #00dc50; --cyan: #00c8ff; }
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text); touch-action: manipulation;
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; padding: 14px; gap: 12px;
+  }
+  header { display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { font-size: 22px; margin: 0; color: var(--cyan); }
+  #motor { font-size: 13px; color: var(--muted); }
+  #motor.off { color: var(--red); }
+
+  .display {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px;
+    display: grid; grid-template-columns: 1fr 2fr 1fr; align-items: center; text-align: center;
+  }
+  .display span { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .switch b { display: inline-block; width: 44px; height: 44px; line-height: 44px; border-radius: 10px;
+              font-size: 20px; background: var(--line); color: var(--bg); }
+  .switch b.free { background: var(--green); }
+  .switch b.triggered { background: var(--red); }
+  #moving { font-size: 32px; font-weight: 700; }
+  #info { text-align: center; color: var(--muted); min-height: 1.4em; }
+
+  .speed {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px;
+    display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center;
+  }
+  .speed button {
+    font: inherit; font-size: 24px; font-weight: 700; width: 48px; height: 48px; border-radius: 12px;
+    border: 2px solid var(--line); background: var(--bg); color: var(--orange); cursor: pointer;
+  }
+  .speed button:active { background: var(--orange); color: #111; }
+  .slider { text-align: center; }
+  .slider input { width: 100%; accent-color: var(--orange); }
+  #level { font-size: 22px; font-weight: 700; color: var(--orange); }
+  #speedValues { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .controls { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 180px; }
+  .key {
+    border: 2px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--cyan);
+    font-size: 64px; display: flex; align-items: center; justify-content: center; cursor: pointer;
+    touch-action: none;
+  }
+  .key.on { background: var(--cyan); color: var(--bg); border-color: var(--cyan); }
+  .key.blocked { opacity: .3; }
+  .help { text-align: center; font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Remote Control</h1>
+    <div id="motor">Motor …</div>
+  </header>
+
+  <div class="display">
+    <div class="switch"><b id="limitLeft">L</b><span>Limit switch</span></div>
+    <div><div id="moving">Stopped</div><span>Motor</span></div>
+    <div class="switch"><b id="limitRight">R</b><span>Limit switch</span></div>
+  </div>
+
+  <div id="info">Hold an arrow key to drive.</div>
+
+  <div class="speed">
+    <button id="slower" aria-label="slower">−</button>
+    <div class="slider">
+      <div id="level">Speed 5</div>
+      <input id="slider" type="range" min="1" max="12" step="1" value="5" aria-label="Speed">
+      <div id="speedValues">…</div>
+    </div>
+    <button id="faster" aria-label="faster">+</button>
+  </div>
+
+  <div class="controls">
+    <div class="key" id="left">◀</div>
+    <div class="key" id="right">▶</div>
+  </div>
+  <div class="help">Keyboard: hold ← → to drive · ↑ ↓ speed · 1–9 pick speed level</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const pressed = { left: false, right: false };
+let level = 5;               // taken over from the Pi with the first status
+let maxLevel = 12;           // number of levels, also comes from the Pi
+let levelFromPi = false;
+
+function direction() {
+  return (pressed.right ? 1 : 0) - (pressed.left ? 1 : 0);
+}
+
+// --- Send to the Pi: immediately on every change and every 150 ms while
+//     driving. If the repetition stops (tab closed, Wi-Fi lost), the Pi
+//     stops the motor by itself.
+function sendInput() {
+  fetch("/api/input", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ direction: direction(), level }),
+  }).catch(() => {});
+}
+setInterval(() => { if (direction() !== 0) sendInput(); }, 150);
+
+function setKey(side, on) {
+  if (pressed[side] === on) return;
+  pressed[side] = on;
+  $(side).classList.toggle("on", on);
+  sendInput();
+}
+
+function releaseAll() {
+  pressed.left = pressed.right = false;
+  $("left").classList.remove("on");
+  $("right").classList.remove("on");
+  sendInput();
+}
+
+function setLevel(value) {
+  value = Math.max(1, Math.min(maxLevel, value));
+  levelFromPi = true;          // from now on this page's level counts
+  if (value === level) return;
+  level = value;
+  $("slider").value = level;
+  $("level").textContent = "Speed " + level;
+  sendInput();                 // applies immediately, also while driving
+}
+
+// --- Keyboard
+document.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft")  { setKey("left", true);  e.preventDefault(); }
+  if (e.key === "ArrowRight") { setKey("right", true); e.preventDefault(); }
+  if (e.key === "ArrowUp")    { setLevel(level + 1); e.preventDefault(); }
+  if (e.key === "ArrowDown")  { setLevel(level - 1); e.preventDefault(); }
+  if (e.key >= "1" && e.key <= "9") setLevel(Number(e.key));
+});
+document.addEventListener("keyup", (e) => {
+  if (e.key === "ArrowLeft")  setKey("left", false);
+  if (e.key === "ArrowRight") setKey("right", false);
+});
+// Window loses focus: keyup will never arrive, so stop right away
+window.addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
+
+// --- Touch / mouse
+for (const side of ["left", "right"]) {
+  const el = $(side);
+  el.addEventListener("pointerdown", (e) => { el.setPointerCapture(e.pointerId); setKey(side, true); });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    el.addEventListener(ev, () => setKey(side, false));
+  }
+}
+$("faster").addEventListener("click", () => setLevel(level + 1));
+$("slower").addEventListener("click", () => setLevel(level - 1));
+// Slider: arrow keys should not move the slider but work like everywhere else
+$("slider").addEventListener("input", (e) => setLevel(Number(e.target.value)));
+$("slider").addEventListener("keydown", (e) => e.preventDefault());
+
+// --- Show the state from the Pi
+function showSwitch(el, state) {
+  el.classList.toggle("free", state === false);
+  el.classList.toggle("triggered", state === true);
+}
+
+async function fetchStatus() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    const motor = $("motor");
+    motor.textContent = s.motor_connected ? "Motor connected" : "Motor disconnected";
+    motor.classList.toggle("off", !s.motor_connected);
+
+    showSwitch($("limitLeft"), s.limits.left);
+    showSwitch($("limitRight"), s.limits.right);
+    $("left").classList.toggle("blocked", s.blocked === -1);
+    $("right").classList.toggle("blocked", s.blocked === 1);
+
+    $("moving").textContent = s.moving === 1 ? "▶ right" : s.moving === -1 ? "◀ left" : "Stopped";
+
+    if (s.levels !== maxLevel) { maxLevel = s.levels; $("slider").max = maxLevel; }
+
+    // When the page opens, take over the current level from the Pi
+    if (!levelFromPi) {
+      levelFromPi = true;
+      level = s.level;
+      $("slider").value = level;
+      $("level").textContent = "Speed " + level;
+    }
+    $("speedValues").textContent =
+      `${s.steps_per_s} steps/s · ${s.rpm} rpm · ${s.speed_us} µs`;
+
+    if (!s.motor_connected) {
+      $("info").textContent = s.motor_error || "Connecting to the ESP32 …";
+    } else if (s.blocked) {
+      $("info").textContent = "Limit switch reached – drive in the other direction.";
+    } else {
+      $("info").textContent = "Hold an arrow key to drive.";
+    }
+  } catch {
+    $("motor").textContent = "Pi not reachable";
+    $("motor").classList.add("off");
+  }
+}
+setInterval(fetchStatus, 250);
+fetchStatus();
+</script>
+</body>
+</html>
