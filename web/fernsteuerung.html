@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Fernsteuerung</title>
+<style>
+  :root { --bg: #0e1116; --panel: #1a1f27; --line: #2c333d; --text: #e8ecf1; --muted: #8b96a5;
+          --orange: #ff8c00; --rot: #ff4040; --gruen: #00dc50; --cyan: #00c8ff; }
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text); touch-action: manipulation;
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; padding: 14px; gap: 12px;
+  }
+  header { display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { font-size: 22px; margin: 0; color: var(--cyan); }
+  #motor { font-size: 13px; color: var(--muted); }
+  #motor.aus { color: var(--rot); }
+
+  .anzeige {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px;
+    display: grid; grid-template-columns: 1fr 2fr 1fr; align-items: center; text-align: center;
+  }
+  .anzeige span { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .schalter b { display: inline-block; width: 44px; height: 44px; line-height: 44px; border-radius: 10px;
+                font-size: 20px; background: var(--line); color: var(--bg); }
+  .schalter b.frei { background: var(--gruen); }
+  .schalter b.ausgeloest { background: var(--rot); }
+  #fahrt { font-size: 32px; font-weight: 700; }
+  #fahrt.schnell { color: var(--orange); }
+  #info { text-align: center; color: var(--muted); min-height: 1.4em; }
+
+  .tempo { display: flex; justify-content: center; }
+  #schnell {
+    font: inherit; font-weight: 700; padding: 10px 22px; border-radius: 12px; cursor: pointer;
+    border: 2px solid var(--line); background: var(--panel); color: var(--muted);
+  }
+  #schnell.an { background: var(--orange); border-color: var(--orange); color: #111; }
+
+  .steuerung { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 180px; }
+  .taste {
+    border: 2px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--cyan);
+    font-size: 64px; display: flex; align-items: center; justify-content: center; cursor: pointer;
+    touch-action: none;
+  }
+  .taste.an { background: var(--cyan); color: var(--bg); border-color: var(--cyan); }
+  .taste.gesperrt { opacity: .3; }
+  .hilfe { text-align: center; font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Fernsteuerung</h1>
+    <div id="motor">Motor …</div>
+  </header>
+
+  <div class="anzeige">
+    <div class="schalter"><b id="limitLinks">L</b><span>Endschalter</span></div>
+    <div><div id="fahrt">Stopp</div><span>Motor</span></div>
+    <div class="schalter"><b id="limitRechts">R</b><span>Endschalter</span></div>
+  </div>
+
+  <div id="info">Pfeiltaste gedrückt halten zum Fahren.</div>
+
+  <div class="tempo"><button id="schnell">schnell</button></div>
+
+  <div class="steuerung">
+    <div class="taste" id="links">◀</div>
+    <div class="taste" id="rechts">▶</div>
+  </div>
+  <div class="hilfe">Am Computer: Pfeiltasten ← →, mit Shift schnell</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const gedrueckt = { links: false, rechts: false };
+let shift = false;          // Shift-Taste
+let schnellSchalter = false; // Knopf auf der Seite (fuer Handys)
+
+function richtung() {
+  return (gedrueckt.rechts ? 1 : 0) - (gedrueckt.links ? 1 : 0);
+}
+
+// --- An den Pi schicken: sofort bei jeder Aenderung und alle 150 ms,
+//     solange gefahren wird. Bleibt die Wiederholung aus (Tab zu, WLAN weg),
+//     haelt der Pi den Motor von selbst an.
+function eingabeSenden() {
+  fetch("/api/eingabe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ richtung: richtung(), schnell: shift || schnellSchalter }),
+  }).catch(() => {});
+}
+setInterval(() => { if (richtung() !== 0) eingabeSenden(); }, 150);
+
+function setzen(seite, an) {
+  if (gedrueckt[seite] === an) return;
+  gedrueckt[seite] = an;
+  $(seite).classList.toggle("an", an);
+  eingabeSenden();
+}
+
+function allesLos() {
+  gedrueckt.links = gedrueckt.rechts = false;
+  shift = false;
+  $("links").classList.remove("an");
+  $("rechts").classList.remove("an");
+  eingabeSenden();
+}
+
+// --- Tastatur
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Shift" && !shift) { shift = true; eingabeSenden(); }
+  if (e.key === "ArrowLeft")  { setzen("links", true);  e.preventDefault(); }
+  if (e.key === "ArrowRight") { setzen("rechts", true); e.preventDefault(); }
+});
+document.addEventListener("keyup", (e) => {
+  if (e.key === "Shift") { shift = false; eingabeSenden(); }
+  if (e.key === "ArrowLeft")  setzen("links", false);
+  if (e.key === "ArrowRight") setzen("rechts", false);
+});
+// Fenster verliert den Fokus: keyup kommt dann nie an, also sofort stoppen
+window.addEventListener("blur", allesLos);
+document.addEventListener("visibilitychange", () => { if (document.hidden) allesLos(); });
+
+// --- Touch / Maus
+for (const seite of ["links", "rechts"]) {
+  const el = $(seite);
+  el.addEventListener("pointerdown", (e) => { el.setPointerCapture(e.pointerId); setzen(seite, true); });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    el.addEventListener(ev, () => setzen(seite, false));
+  }
+}
+$("schnell").addEventListener("click", () => {
+  schnellSchalter = !schnellSchalter;
+  $("schnell").classList.toggle("an", schnellSchalter);
+  eingabeSenden();
+});
+
+// --- Zustand vom Pi anzeigen
+function schalterAnzeigen(el, zustand) {
+  el.classList.toggle("frei", zustand === false);
+  el.classList.toggle("ausgeloest", zustand === true);
+}
+
+async function statusHolen() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    const motor = $("motor");
+    motor.textContent = s.motor_verbunden ? "Motor verbunden" : "Motor getrennt";
+    motor.classList.toggle("aus", !s.motor_verbunden);
+
+    schalterAnzeigen($("limitLinks"), s.limits.left);
+    schalterAnzeigen($("limitRechts"), s.limits.right);
+    $("links").classList.toggle("gesperrt", s.blockiert === -1);
+    $("rechts").classList.toggle("gesperrt", s.blockiert === 1);
+
+    const fahrt = $("fahrt");
+    fahrt.textContent = s.faehrt === 1 ? "▶ rechts" : s.faehrt === -1 ? "◀ links" : "Stopp";
+    fahrt.classList.toggle("schnell", s.schnell);
+
+    if (!s.motor_verbunden) {
+      $("info").textContent = s.motor_fehler || "Verbinde mit dem ESP32 …";
+    } else if (s.blockiert) {
+      $("info").textContent = "Endschalter erreicht – in die andere Richtung fahren.";
+    } else {
+      $("info").textContent = "Pfeiltaste gedrückt halten zum Fahren.";
+    }
+  } catch {
+    $("motor").textContent = "Pi nicht erreichbar";
+    $("motor").classList.add("aus");
+  }
+}
+setInterval(statusHolen, 250);
+statusHolen();
+</script>
+</body>
+</html>
