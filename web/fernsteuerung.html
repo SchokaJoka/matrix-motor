@@ -74,7 +74,7 @@
     <button id="langsamer" aria-label="langsamer">−</button>
     <div class="regler">
       <div id="stufe">Tempo 5</div>
-      <input id="regler" type="range" min="1" max="9" step="1" value="5" aria-label="Tempo">
+      <input id="regler" type="range" min="1" max="12" step="1" value="5" aria-label="Tempo">
       <div id="tempoWerte">…</div>
     </div>
     <button id="schneller" aria-label="schneller">+</button>
@@ -84,12 +84,13 @@
     <div class="taste" id="links">◀</div>
     <div class="taste" id="rechts">▶</div>
   </div>
-  <div class="hilfe">Tastatur: ← → halten zum Fahren · ↑ ↓ Tempo · 1–9 Tempostufe</div>
+  <div class="hilfe">Tastatur: ← → halten zum Fahren · ↑ ↓ Tempo · 1–9 Tempostufe direkt</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const gedrueckt = { links: false, rechts: false };
-let stufe = 5;               // 1 ... 9, wird beim ersten Status vom Pi uebernommen
+let stufe = 5;               // wird beim ersten Status vom Pi uebernommen
+let maxStufe = 12;           // Anzahl Stufen, kommt ebenfalls vom Pi
 let stufeVomPi = false;
 
 function richtung() {
@@ -123,7 +124,7 @@ function allesLos() {
 }
 
 function stufeSetzen(neu) {
-  neu = Math.max(1, Math.min(9, neu));
+  neu = Math.max(1, Math.min(maxStufe, neu));
   stufeVomPi = true;           // ab jetzt gilt die Stufe dieser Seite
   if (neu === stufe) return;
   stufe = neu;
@@ -181,6 +182,8 @@ async function statusHolen() {
     $("rechts").classList.toggle("gesperrt", s.blockiert === 1);
 
     $("fahrt").textContent = s.faehrt === 1 ? "▶ rechts" : s.faehrt === -1 ? "◀ links" : "Stopp";
+
+    if (s.stufen !== maxStufe) { maxStufe = s.stufen; $("regler").max = maxStufe; }
 
     // Beim Oeffnen die aktuelle Stufe vom Pi uebernehmen
     if (!stufeVomPi) {

@@ -4,7 +4,7 @@ fernsteuerung.py - Den Motor mit der Tastatur fahren, ueber eine Webseite.
 Bedienung (Browser):
   Pfeil links / rechts gedrueckt halten  -> Motor faehrt, Loslassen -> Stopp
   Pfeil hoch / runter                    -> schneller / langsamer (auch waehrend der Fahrt)
-  Tasten 1 ... 9                         -> Tempostufe direkt waehlen
+  Tasten 1 ... 9                         -> Tempostufe direkt waehlen (hoeher nur mit Pfeil hoch)
   Auf dem Handy: die zwei grossen Knoepfe und der Tempo-Regler
 
 Die LED-Matrix zeigt Richtung, Tempostufe und die beiden Endschalter.
@@ -44,11 +44,18 @@ PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 # --- Motor-Einstellungen
-# Tempostufen 1 bis 9 als Halbperiode in us (kleiner = schneller).
-# Die Webseite schickt nur die Stufe.
-STUFEN_US = [20000, 10000, 6000, 4000, 3000, 2200, 1700, 1300, 1000]
-START_STUFE = 5           # 1 ... 9
+# Tempostufen als Halbperiode in us (kleiner = schneller).
+# Die Webseite schickt nur die Stufe und liest die Anzahl vom Pi.
+# Stufe 9 = 150 U/min, Stufe 12 = 250 U/min (Vollschritt, 200 Schritte/U).
+STUFEN_US = [20000, 10000, 6000, 4000, 3000, 2200, 1700, 1300, 1000, 850, 700, 600]
+START_STUFE = 5           # 1 ... len(STUFEN_US)
 STEPS_PER_REV = 200
+
+# Hochlauf: Aus dem Stand startet der Motor hoechstens mit RAMPE_START_US
+# und wird pro Fahrstueck um RAMPE_FAKTOR schneller, bis das Zieltempo
+# erreicht ist. Ohne das verliert er bei hohem Tempo Schritte und brummt nur.
+RAMPE_START_US = 1000
+RAMPE_FAKTOR = 0.85
 STUECK_S = 0.08           # Dauer eines nachgeschobenen Fahrstuecks
 VORLAUF_S = 0.25          # so viel Fahrt liegt hoechstens beim ESP32 auf Vorrat
 EINGABE_GUELTIG = 0.4     # Webseite wiederholt alle 0.15 s; danach gilt die Taste als losgelassen
@@ -79,7 +86,7 @@ class Steuerung:
         self.lock = threading.Lock()
         # Eingabe von der Webseite
         self.richtung = 0          # -1 links, 0 stopp, 1 rechts
-        self.stufe = START_STUFE   # 1 ... 9
+        self.stufe = START_STUFE   # 1 ... len(STUFEN_US)
         self.eingabe_bis = 0.0
         # Zustand fuer Anzeige
         self.faehrt = 0            # Richtung, in die der Motor gerade wirklich faehrt
@@ -145,6 +152,7 @@ class Steuerung:
     def schleife(self, stop_event: threading.Event) -> None:
         aktiv = 0                # Richtung, in die gerade Stuecke geschickt werden
         vorrat_bis = 0.0         # bis wann die geschickten Stuecke ungefaehr reichen
+        ist_us = RAMPE_START_US  # Tempo des zuletzt geschickten Stuecks (fuer die Rampe)
         blockiert = 0
         naechste_abfrage = 0.0
 
@@ -175,10 +183,18 @@ class Steuerung:
                 # Vorrat beim ESP32 auffuellen. Ein neues Tempo gilt ab dem
                 # naechsten Stueck, also nach spaetestens VORLAUF_S.
                 if aktiv != 0 and vorrat_bis - jetzt < VORLAUF_S:
-                    schritte = max(1, round(STUECK_S * 1_000_000 / (2 * speed)))
+                    if vorrat_bis <= jetzt:
+                        # Motor steht (Start oder Vorrat leer): langsam anfahren
+                        ist_us = max(speed, RAMPE_START_US)
+                    elif speed < ist_us:
+                        # schneller werden: schrittweise (Rampe)
+                        ist_us = max(speed, round(ist_us * RAMPE_FAKTOR))
+                    else:
+                        ist_us = speed          # langsamer werden: sofort
+                    schritte = max(1, round(STUECK_S * 1_000_000 / (2 * ist_us)))
                     seite = "right" if aktiv > 0 else "left"
-                    self.motor.move_sequence([(seite, schritte, speed)], wait=False)
-                    vorrat_bis = max(vorrat_bis, jetzt) + schritte * 2 * speed / 1_000_000
+                    self.motor.move_sequence([(seite, schritte, ist_us)], wait=False)
+                    vorrat_bis = max(vorrat_bis, jetzt) + schritte * 2 * ist_us / 1_000_000
 
                 if jetzt >= naechste_abfrage:
                     limits = self.motor.limits()
@@ -308,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
                 stufe = daten.get("stufe")
                 stufe = int(stufe) if stufe is not None else None
             except (TypeError, ValueError):
-                return self._json(400, {"fehler": "richtung -1/0/1, stufe 1-9"})
+                return self._json(400, {"fehler": f"richtung -1/0/1, stufe 1-{len(STUFEN_US)}"})
             STEUERUNG.eingabe(richtung, stufe)
             self._json(200, {"ok": True})
         else:

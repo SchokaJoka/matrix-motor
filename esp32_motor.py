@@ -27,7 +27,7 @@ import time
 
 log = logging.getLogger(__name__)
 
-MIN_SPEED_US = 1000
+MIN_SPEED_US = 600     # muss zur Firmware passen (MIN_SPEED_US im .ino)
 MAX_SPEED_US = 20000
 MAX_STEPS = 100_000
 MAX_PAUSE_MS = 10_000
