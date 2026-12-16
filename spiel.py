@@ -133,18 +133,26 @@ class MotorZaehler:
         Jede Note ist eine kurze Fahrt mit passender Geschwindigkeit. Die Richtung
         wechselt von Note zu Note, damit der Motor nicht wegwandert. Was am Ende
         uebrig bleibt, gleicht die Schleife danach automatisch aus (ziel/position).
+
+        Die ganze Melodie geht in einem Befehl an den ESP32 (SEQ), so spielt er
+        die Noten ohne Bluetooth-Pausen dazwischen.
         """
+        abschnitte = []
+        netto = 0
         richtung = 1
         for frequenz, dauer in melodie:
             if frequenz <= 0:
-                time.sleep(dauer)
+                abschnitte.append(("pause", max(1, round(dauer * 1000))))
                 continue
             speed_us = max(1000, min(20000, round(1_000_000 / (2 * frequenz))))
             schritte = max(1, round(dauer * 1_000_000 / (2 * speed_us)))
-            self.motor.move("right" if richtung > 0 else "left", schritte, speed_us, wait=True)
-            with self.lock:
-                self.position += richtung * schritte
+            abschnitte.append(("right" if richtung > 0 else "left", schritte, speed_us))
+            netto += richtung * schritte
             richtung = -richtung
+
+        self.motor.move_sequence(abschnitte, wait=True)
+        with self.lock:
+            self.position += netto
 
     def dazu(self, schritte: int) -> None:
         with self.lock:

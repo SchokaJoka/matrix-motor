@@ -30,6 +30,9 @@ log = logging.getLogger(__name__)
 MIN_SPEED_US = 1000
 MAX_SPEED_US = 20000
 MAX_STEPS = 100_000
+MAX_PAUSE_MS = 10_000
+QUEUE_SIZE = 64        # Platz in der Warteschlange des ESP32
+SEQ_CHUNK = 16         # Abschnitte pro SEQ-Zeile
 
 
 # ---------------------------------------------------------------- Fehler
@@ -204,6 +207,81 @@ class Esp32Motor:
             if wait:
                 self.wait_until_done()
 
+    def move_sequence(self, segments, wait: bool = True) -> None:
+        """
+        Schickt mehrere Fahrten gebuendelt. Der ESP32 spielt sie direkt
+        hintereinander ab, ohne Bluetooth-Rundreise dazwischen.
+
+        segments: Liste aus
+            ("right" / "left", steps, speed_us)   Fahrt
+            ("pause", ms)                         Pause, Motor steht
+
+        Laeuft schon eine Fahrt, werden die Abschnitte hinten angehaengt.
+        Lange Listen werden in Stuecken nachgeschoben, sobald der ESP32 Platz hat.
+        Ein Endschalter stoppt die ganze Folge (MotorLimitError).
+        """
+        parts, duration = [], 0.0
+        for seg in segments:
+            text, seconds = self._format_segment(seg)
+            parts.append(text)
+            duration += seconds
+        if not parts:
+            return
+
+        with self._lock:
+            self._limit_hit = None
+            for i in range(0, len(parts), SEQ_CHUNK):
+                chunk = parts[i:i + SEQ_CHUNK]
+                if i > 0:
+                    self._wait_for_queue_space(len(chunk))
+                answer = self._command("SEQ " + ";".join(chunk))
+                if answer == "OK":
+                    self._moving = True
+                elif answer.startswith("ERR limit"):
+                    side = answer.split()[-1]
+                    raise MotorLimitError(side, f"Endschalter {side} ist ausgeloest")
+                elif answer.startswith("ERR queue full"):
+                    raise MotorBusyError(f"Warteschlange des ESP32 voll ({answer})")
+                elif answer.startswith("ERR"):
+                    raise MotorCommandError(answer[4:])
+                else:
+                    raise MotorError(f"Unerwartete Antwort: {answer}")
+            # Obere Schranke, nur fuer den Timeout in wait_until_done()
+            self._expected_end = max(self._expected_end, time.monotonic()) + duration
+            log.info("Folge gestartet: %d Abschnitte, ca. %.2f s", len(parts), duration)
+
+            if wait:
+                self.wait_until_done()
+
+    @staticmethod
+    def _format_segment(seg) -> tuple:
+        """Prueft einen Abschnitt, liefert (Text fuer SEQ, Dauer in Sekunden)."""
+        kind = str(seg[0]).lower()
+        if kind == "pause":
+            ms = int(seg[1])
+            if not 1 <= ms <= MAX_PAUSE_MS:
+                raise ValueError(f"Pause muss zwischen 1 und {MAX_PAUSE_MS} ms liegen")
+            return f"pause {ms}", ms / 1000
+        if kind not in ("left", "right"):
+            raise ValueError("Abschnitt muss 'left', 'right' oder 'pause' sein")
+        steps, speed_us = int(seg[1]), int(seg[2])
+        if not 1 <= steps <= MAX_STEPS:
+            raise ValueError(f"steps muss zwischen 1 und {MAX_STEPS} liegen")
+        if not MIN_SPEED_US <= speed_us <= MAX_SPEED_US:
+            raise ValueError(f"speed_us muss zwischen {MIN_SPEED_US} und {MAX_SPEED_US} liegen")
+        return f"{kind} {steps} {speed_us}", steps * 2 * speed_us / 1_000_000
+
+    def _wait_for_queue_space(self, needed: int) -> None:
+        """Wartet, bis in der Warteschlange des ESP32 Platz fuer 'needed' Abschnitte ist."""
+        while True:
+            status = self._parse_status(self._command("STATUS"))
+            if self._limit_hit:
+                raise MotorLimitError(self._limit_hit,
+                                      f"Folge am Endschalter {self._limit_hit} gestoppt")
+            if not status["busy"] or QUEUE_SIZE - status["queued"] >= needed:
+                return
+            time.sleep(0.05)
+
     def rotate_degrees(self, degrees: float, speed_us: int = None, wait: bool = True) -> None:
         """Dreht um einen Winkel. Positiv = rechts, negativ = links."""
         steps = round(abs(degrees) / 360 * self.steps_per_rev)
@@ -310,9 +388,12 @@ class Esp32Motor:
     @staticmethod
     def _parse_status(answer: str) -> dict:
         if answer == "IDLE":
-            return {"busy": False, "remaining": 0}
+            return {"busy": False, "remaining": 0, "queued": 0}
         if answer.startswith("BUSY"):
-            return {"busy": True, "remaining": int(answer.split()[1])}
+            parts = answer.split()
+            # Aeltere Firmware schickt nur "BUSY <schritte>"
+            queued = int(parts[2]) if len(parts) > 2 else 0
+            return {"busy": True, "remaining": int(parts[1]), "queued": queued}
         raise MotorError(f"Unerwartete Status-Antwort: {answer}")
 
     def _ensure_connected(self) -> None:
