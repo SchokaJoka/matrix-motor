@@ -3,10 +3,11 @@ fernsteuerung.py - Den Motor mit der Tastatur fahren, ueber eine Webseite.
 
 Bedienung (Browser):
   Pfeil links / rechts gedrueckt halten  -> Motor faehrt, Loslassen -> Stopp
-  Shift dazu halten                      -> schnell
-  Auf dem Handy: die zwei grossen Knoepfe, Schalter "schnell"
+  Pfeil hoch / runter                    -> schneller / langsamer (auch waehrend der Fahrt)
+  Tasten 1 ... 9                         -> Tempostufe direkt waehlen
+  Auf dem Handy: die zwei grossen Knoepfe und der Tempo-Regler
 
-Die LED-Matrix zeigt Richtung, Tempo und die beiden Endschalter.
+Die LED-Matrix zeigt Richtung, Tempostufe und die beiden Endschalter.
 
 Starten:   ./start.sh fernsteuerung.py          (Port 8080)
            ./start.sh fernsteuerung.py 80       (anderer Port)
@@ -43,8 +44,11 @@ PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 # --- Motor-Einstellungen
-LANGSAM_US = 2000         # Halbperiode normal (groesser = langsamer)
-SCHNELL_US = 1000         # Halbperiode mit Shift (1000 = schnellstes erlaubtes Tempo)
+# Tempostufen 1 bis 9 als Halbperiode in us (kleiner = schneller).
+# Die Webseite schickt nur die Stufe.
+STUFEN_US = [20000, 10000, 6000, 4000, 3000, 2200, 1700, 1300, 1000]
+START_STUFE = 5           # 1 ... 9
+STEPS_PER_REV = 200
 STUECK_S = 0.08           # Dauer eines nachgeschobenen Fahrstuecks
 VORLAUF_S = 0.25          # so viel Fahrt liegt hoechstens beim ESP32 auf Vorrat
 EINGABE_GUELTIG = 0.4     # Webseite wiederholt alle 0.15 s; danach gilt die Taste als losgelassen
@@ -75,11 +79,10 @@ class Steuerung:
         self.lock = threading.Lock()
         # Eingabe von der Webseite
         self.richtung = 0          # -1 links, 0 stopp, 1 rechts
-        self.schnell = False
+        self.stufe = START_STUFE   # 1 ... 9
         self.eingabe_bis = 0.0
         # Zustand fuer Anzeige
         self.faehrt = 0            # Richtung, in die der Motor gerade wirklich faehrt
-        self.faehrt_schnell = False
         self.blockiert = 0         # Richtung, in der ein Endschalter im Weg ist
         self.limits = {"left": None, "right": None}
         self.verbunden = False
@@ -87,17 +90,24 @@ class Steuerung:
 
     # --- von der Webseite aufgerufen
 
-    def eingabe(self, richtung: int, schnell: bool) -> None:
+    def eingabe(self, richtung: int, stufe: int = None) -> None:
         with self.lock:
             self.richtung = max(-1, min(1, int(richtung)))
-            self.schnell = bool(schnell)
+            if stufe is not None:
+                self.stufe = max(1, min(len(STUFEN_US), int(stufe)))
             self.eingabe_bis = time.monotonic() + EINGABE_GUELTIG if self.richtung else 0.0
 
     def als_dict(self) -> dict:
         with self.lock:
+            speed_us = STUFEN_US[self.stufe - 1]
+            schritte_s = 1_000_000 / (2 * speed_us)
             return {
                 "faehrt": self.faehrt,
-                "schnell": self.faehrt_schnell,
+                "stufe": self.stufe,
+                "stufen": len(STUFEN_US),
+                "speed_us": speed_us,
+                "schritte_s": round(schritte_s),
+                "upm": round(schritte_s * 60 / STEPS_PER_REV, 1),
                 "blockiert": self.blockiert,
                 "limits": self.limits,
                 "motor_verbunden": self.verbunden,
@@ -108,9 +118,10 @@ class Steuerung:
 
     def _wunsch(self):
         with self.lock:
+            speed_us = STUFEN_US[self.stufe - 1]
             if time.monotonic() > self.eingabe_bis:
-                return 0, False
-            return self.richtung, self.schnell
+                return 0, speed_us
+            return self.richtung, speed_us
 
     def _verbinden(self, stop_event: threading.Event) -> bool:
         try:
@@ -144,7 +155,7 @@ class Steuerung:
                     continue
 
             try:
-                richtung, schnell = self._wunsch()
+                richtung, speed = self._wunsch()
                 jetzt = time.monotonic()
 
                 # Gegen einen Endschalter erst wieder fahren, wenn die Taste
@@ -161,9 +172,9 @@ class Steuerung:
                     aktiv = richtung
                     vorrat_bis = jetzt
 
-                # Vorrat beim ESP32 auffuellen
+                # Vorrat beim ESP32 auffuellen. Ein neues Tempo gilt ab dem
+                # naechsten Stueck, also nach spaetestens VORLAUF_S.
                 if aktiv != 0 and vorrat_bis - jetzt < VORLAUF_S:
-                    speed = SCHNELL_US if schnell else LANGSAM_US
                     schritte = max(1, round(STUECK_S * 1_000_000 / (2 * speed)))
                     seite = "right" if aktiv > 0 else "left"
                     self.motor.move_sequence([(seite, schritte, speed)], wait=False)
@@ -177,7 +188,6 @@ class Steuerung:
 
                 with self.lock:
                     self.faehrt = aktiv
-                    self.faehrt_schnell = schnell and aktiv != 0
                     self.blockiert = blockiert
                     self.verbunden, self.fehler = True, ""
 
@@ -247,14 +257,18 @@ def anzeige_schleife(steuerung: Steuerung, matrix, stop_event: threading.Event) 
         canvas.Clear()
 
         graphics.DrawText(canvas, klein, 2, 9, GRAU, "Fernsteuerung")
+        # Tempostufe oben rechts, dazu ein Balken mit einem Strich pro Stufe
+        graphics.DrawText(canvas, klein, BREITE - 7 * 6 - 2, 9, ORANGE, f"Tempo {z['stufe']}")
+        for i in range(z["stufen"]):
+            farbe = ORANGE if i < z["stufe"] else GRAU
+            x = BREITE - 2 - (z["stufen"] - i) * 4
+            graphics.DrawLine(canvas, x, 12, x + 2, 12, farbe)
 
         if not z["motor_verbunden"]:
             _mitte(canvas, klein, 6, 32, ROT, "Motor nicht")
             _mitte(canvas, klein, 6, 43, ROT, "verbunden")
         elif z["faehrt"]:
-            _pfeil(canvas, z["faehrt"], ORANGE if z["schnell"] else CYAN)
-            if z["schnell"]:
-                graphics.DrawText(canvas, klein, BREITE - 7 * 6 - 2, 9, ORANGE, "schnell")
+            _pfeil(canvas, z["faehrt"], CYAN)
         else:
             _mitte(canvas, klein, 6, 34, WEISS, "STOPP")
 
@@ -291,9 +305,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/eingabe":
             try:
                 richtung = int(daten.get("richtung", 0))
+                stufe = daten.get("stufe")
+                stufe = int(stufe) if stufe is not None else None
             except (TypeError, ValueError):
-                return self._json(400, {"fehler": "richtung muss -1, 0 oder 1 sein"})
-            STEUERUNG.eingabe(richtung, bool(daten.get("schnell")))
+                return self._json(400, {"fehler": "richtung -1/0/1, stufe 1-9"})
+            STEUERUNG.eingabe(richtung, stufe)
             self._json(200, {"ok": True})
         else:
             self._json(404, {"fehler": "Nicht gefunden"})

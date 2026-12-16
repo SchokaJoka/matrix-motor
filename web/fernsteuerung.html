@@ -29,15 +29,21 @@
   .schalter b.frei { background: var(--gruen); }
   .schalter b.ausgeloest { background: var(--rot); }
   #fahrt { font-size: 32px; font-weight: 700; }
-  #fahrt.schnell { color: var(--orange); }
   #info { text-align: center; color: var(--muted); min-height: 1.4em; }
 
-  .tempo { display: flex; justify-content: center; }
-  #schnell {
-    font: inherit; font-weight: 700; padding: 10px 22px; border-radius: 12px; cursor: pointer;
-    border: 2px solid var(--line); background: var(--panel); color: var(--muted);
+  .tempo {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px;
+    display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center;
   }
-  #schnell.an { background: var(--orange); border-color: var(--orange); color: #111; }
+  .tempo button {
+    font: inherit; font-size: 24px; font-weight: 700; width: 48px; height: 48px; border-radius: 12px;
+    border: 2px solid var(--line); background: var(--bg); color: var(--orange); cursor: pointer;
+  }
+  .tempo button:active { background: var(--orange); color: #111; }
+  .regler { text-align: center; }
+  .regler input { width: 100%; accent-color: var(--orange); }
+  #stufe { font-size: 22px; font-weight: 700; color: var(--orange); }
+  #tempoWerte { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
   .steuerung { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 180px; }
   .taste {
@@ -64,19 +70,27 @@
 
   <div id="info">Pfeiltaste gedrückt halten zum Fahren.</div>
 
-  <div class="tempo"><button id="schnell">schnell</button></div>
+  <div class="tempo">
+    <button id="langsamer" aria-label="langsamer">−</button>
+    <div class="regler">
+      <div id="stufe">Tempo 5</div>
+      <input id="regler" type="range" min="1" max="9" step="1" value="5" aria-label="Tempo">
+      <div id="tempoWerte">…</div>
+    </div>
+    <button id="schneller" aria-label="schneller">+</button>
+  </div>
 
   <div class="steuerung">
     <div class="taste" id="links">◀</div>
     <div class="taste" id="rechts">▶</div>
   </div>
-  <div class="hilfe">Am Computer: Pfeiltasten ← →, mit Shift schnell</div>
+  <div class="hilfe">Tastatur: ← → halten zum Fahren · ↑ ↓ Tempo · 1–9 Tempostufe</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const gedrueckt = { links: false, rechts: false };
-let shift = false;          // Shift-Taste
-let schnellSchalter = false; // Knopf auf der Seite (fuer Handys)
+let stufe = 5;               // 1 ... 9, wird beim ersten Status vom Pi uebernommen
+let stufeVomPi = false;
 
 function richtung() {
   return (gedrueckt.rechts ? 1 : 0) - (gedrueckt.links ? 1 : 0);
@@ -89,7 +103,7 @@ function eingabeSenden() {
   fetch("/api/eingabe", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ richtung: richtung(), schnell: shift || schnellSchalter }),
+    body: JSON.stringify({ richtung: richtung(), stufe }),
   }).catch(() => {});
 }
 setInterval(() => { if (richtung() !== 0) eingabeSenden(); }, 150);
@@ -103,20 +117,30 @@ function setzen(seite, an) {
 
 function allesLos() {
   gedrueckt.links = gedrueckt.rechts = false;
-  shift = false;
   $("links").classList.remove("an");
   $("rechts").classList.remove("an");
   eingabeSenden();
 }
 
+function stufeSetzen(neu) {
+  neu = Math.max(1, Math.min(9, neu));
+  stufeVomPi = true;           // ab jetzt gilt die Stufe dieser Seite
+  if (neu === stufe) return;
+  stufe = neu;
+  $("regler").value = stufe;
+  $("stufe").textContent = "Tempo " + stufe;
+  eingabeSenden();             // gilt sofort, auch waehrend der Fahrt
+}
+
 // --- Tastatur
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Shift" && !shift) { shift = true; eingabeSenden(); }
   if (e.key === "ArrowLeft")  { setzen("links", true);  e.preventDefault(); }
   if (e.key === "ArrowRight") { setzen("rechts", true); e.preventDefault(); }
+  if (e.key === "ArrowUp")    { stufeSetzen(stufe + 1); e.preventDefault(); }
+  if (e.key === "ArrowDown")  { stufeSetzen(stufe - 1); e.preventDefault(); }
+  if (e.key >= "1" && e.key <= "9") stufeSetzen(Number(e.key));
 });
 document.addEventListener("keyup", (e) => {
-  if (e.key === "Shift") { shift = false; eingabeSenden(); }
   if (e.key === "ArrowLeft")  setzen("links", false);
   if (e.key === "ArrowRight") setzen("rechts", false);
 });
@@ -132,11 +156,11 @@ for (const seite of ["links", "rechts"]) {
     el.addEventListener(ev, () => setzen(seite, false));
   }
 }
-$("schnell").addEventListener("click", () => {
-  schnellSchalter = !schnellSchalter;
-  $("schnell").classList.toggle("an", schnellSchalter);
-  eingabeSenden();
-});
+$("schneller").addEventListener("click", () => stufeSetzen(stufe + 1));
+$("langsamer").addEventListener("click", () => stufeSetzen(stufe - 1));
+// Regler: Pfeiltasten sollen nicht den Regler verschieben, sondern wie ueberall wirken
+$("regler").addEventListener("input", (e) => stufeSetzen(Number(e.target.value)));
+$("regler").addEventListener("keydown", (e) => e.preventDefault());
 
 // --- Zustand vom Pi anzeigen
 function schalterAnzeigen(el, zustand) {
@@ -156,9 +180,17 @@ async function statusHolen() {
     $("links").classList.toggle("gesperrt", s.blockiert === -1);
     $("rechts").classList.toggle("gesperrt", s.blockiert === 1);
 
-    const fahrt = $("fahrt");
-    fahrt.textContent = s.faehrt === 1 ? "▶ rechts" : s.faehrt === -1 ? "◀ links" : "Stopp";
-    fahrt.classList.toggle("schnell", s.schnell);
+    $("fahrt").textContent = s.faehrt === 1 ? "▶ rechts" : s.faehrt === -1 ? "◀ links" : "Stopp";
+
+    // Beim Oeffnen die aktuelle Stufe vom Pi uebernehmen
+    if (!stufeVomPi) {
+      stufeVomPi = true;
+      stufe = s.stufe;
+      $("regler").value = stufe;
+      $("stufe").textContent = "Tempo " + stufe;
+    }
+    $("tempoWerte").textContent =
+      `${s.schritte_s} Schritte/s · ${s.upm} U/min · ${s.speed_us} µs`;
 
     if (!s.motor_verbunden) {
       $("info").textContent = s.motor_fehler || "Verbinde mit dem ESP32 …";
